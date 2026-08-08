@@ -1,0 +1,30 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+.venv/
+.venv-wx/
+.venv*/
+venv/
+env/
+.DS_Store
+
+# Big generated artifacts — never commit (GitHub rejects >100MB)
+models/
+*.srt
+asr_partial.json
+
+# Pipeline artifacts
+cache/
+outputs/
+data/input/*
+data/samples/*
+!data/input/.gitkeep
+!data/samples/.gitkeep
+!data/gold/.gitkeep
+
+# IDE
+.vscode/
+.idea/

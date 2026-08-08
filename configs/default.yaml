@@ -1,0 +1,156 @@
+asr:
+  # WhisperX pipeline: Silero VAD chunking (full coverage, no long-audio seek
+  # drift) + Tamil wav2vec2 forced alignment (accurate word timestamps). Runs in
+  # the isolated .venv-wx via subprocess (its torch/transformers pins conflict
+  # with IndicTrans2 in the main venv).
+  # native = Silero VAD (full coverage) + HF transformers decoding per region.
+  # Captures ~2.5x more words than CT2/faster-whisper, which emits EOS early on
+  # long chunks with this fine-tune. Runs in the main venv (no subprocess).
+  engine: "native"
+  hf_model: "vasista22/whisper-tamil-large-v2"
+  native:
+    device: "mps"
+    vad_onset: 0.1
+    max_chunk_s: 30
+    batch_size: 4   # small batches -> checkpoint every ~5 min; runs here get killed often
+  whisperx:
+    venv_python: ".venv-wx/bin/python"
+    script: "scripts/run_whisperx.py"
+    # Forced alignment is DISABLED: every Tamil wav2vec2 CTC model tested
+    # mis-aligns this audio, cramming words early and collapsing coverage from
+    # 100% (transcription) to 8-39% (post-align). VAD-bounded segments already
+    # give full coverage; proportional_resegment handles subtitle card timing.
+    align: false
+    align_model: "Amrrs/wav2vec2-large-xlsr-53-tamil"
+    align_device: "mps"
+    vad_onset: 0.1        # low threshold: this speaker is soft; catches quiet speech
+    vad_offset: 0.363
+    chunk_size: 30
+  # Tamil-specialised fine-tune (vasista22/whisper-tamil-large-v2), converted to
+  # CTranslate2 int8. Produces coherent Tamil where generic large-v3 emitted
+  # phonetic mush — the single biggest quality lever for this content.
+  model: "models/whisper-tamil-large-v2-ct2"
+  language: "ta"
+  task: "transcribe"
+  beam_size: 5
+  vad_filter: true
+  device: "cpu"
+  compute_type: "int8"
+  # VAD-chunk the whole file and transcribe each speech region independently.
+  # Required for fine-tuned models that lack reliable timestamp tokens — without
+  # it, long-audio seek drift skips large spans (we measured only 64% coverage).
+  batched: true
+  batch_size: 8
+  # Hardened decoder params — defaults below match faster-whisper's "safe" recipe
+  # and dramatically reduce hallucination on hard segments (silence, music,
+  # code-switched speech).
+  temperature: [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]
+  condition_on_previous_text: false
+  compression_ratio_threshold: 2.4
+  log_prob_threshold: -1.0
+  no_speech_threshold: 0.6
+  # Penalise the decoder for repeating tokens / n-grams — attacks the
+  # "repeats a phrase forever" loop at generation time (vs filtering after).
+  repetition_penalty: 1.1
+  no_repeat_ngram_size: 3
+  # Re-decode a segment when it is preceded by a long silence yet still emits
+  # text (classic hallucination). Requires word timestamps; 0 disables.
+  hallucination_silence_threshold: 2.0
+  # Optional in-context biasing — short hint about content/domain.
+  # Keep under ~200 tokens. Empty string disables. Spiritual Tamil discourse.
+  initial_prompt: "இது ஒரு ஆன்மீக தமிழ் சொற்பொழிவு. ஜீவகாந்தம், தவம், நரகம், புண்ணியம், பாவம், ஆன்மா, தியானம், குரு போன்ற ஆன்மீகச் சொற்கள் இடம்பெறும்."
+  # Alternative biasing used only when initial_prompt is empty.
+  hotwords: ""
+
+# Audio preprocessing before ASR. A clean, single-source, loudness-normalised
+# vocal track is the biggest language-agnostic lever on transcription quality.
+preprocess:
+  enabled: true
+  separation:
+    # OFF: ablation on this content showed Demucs HURTS clean dry speech (no
+    # music to remove → only adds artifacts). Enable only for music/BGM-heavy
+    # source. sep+denoise was the worst chain measured (avg_logprob -0.588).
+    enabled: false         # Demucs vocal isolation (removes music/background)
+    model: "htdemucs"      # htdemucs (fast) | htdemucs_ft (best vocals, ~4x slower)
+    device: "auto"         # auto -> mps on Apple Silicon, else cpu
+  denoise:
+    # OFF: measured == raw on this audio; adds cost without benefit. Enable for
+    # noisy/reverberant recordings.
+    enabled: false         # DeepFilterNet3 denoise + dereverb
+  loudnorm:
+    I: -16.0
+    TP: -1.5
+    LRA: 11.0
+  intermediate_sr: 44100   # working rate for separation/denoise
+  target_sr: 16000         # what Whisper consumes
+
+filtering:
+  drop_no_speech_prob_above: 0.60
+  flag_avg_logprob_below: -0.80
+  drop_avg_logprob_below: -1.00
+  dedup_window_seconds: 60
+  dedup_max_repeats: 3
+  hallucination_phrases:
+    - "thank you for watching"
+    - "thanks for watching"
+    - "please subscribe"
+    - "subscribe to my channel"
+    - "like and subscribe"
+  # Cross-script garbage: fraction of non-Tamil-non-ASCII chars above which
+  # a segment is treated as a Whisper cross-language hallucination.
+  drop_cross_script_ratio_above: 0.20
+  # N-gram repetition loop detection — "τας τας τας ..." failure mode.
+  repetition_ngram_size: 3
+  repetition_min_repeats: 4
+  # Suspicious-duration filter: segments longer than this with very few words
+  # are almost always silence/music hallucinations. WhisperX bounds segments to
+  # chunk_size (30s) and is VAD-gated, so the cap sits just above that — only
+  # genuinely anomalous spans trip it (was 15s, which wrongly killed real long
+  # speech from the batched model).
+  drop_segment_duration_above: 30.0
+
+subtitles:
+  max_lines: 2
+  max_chars_per_line: 42
+  min_duration_seconds: 1.2
+  max_duration_seconds: 6.0
+  max_cps_english: 17
+  max_cps_tamil: 20
+  ideal_cps_english_low: 12
+  ideal_cps_english_high: 15
+
+chunking:
+  max_block_duration_seconds: 8.0
+  merge_pause_below_seconds: 0.7
+  hard_split_pause_above_seconds: 1.2
+
+translation:
+  mode: "passthrough"           # passthrough | indictrans2 | nllb | llm
+  context_previous_blocks: 2
+  context_next_blocks: 1
+  preserve_glossary_terms: true
+  indictrans2:
+    model_name: "ai4bharat/indictrans2-indic-en-1B"
+    src_lang: "tam_Taml"
+    tgt_lang: "eng_Latn"
+    device: "cpu"
+  nllb:
+    model_name: "facebook/nllb-200-distilled-600M"
+    src_lang: "tam_Taml"
+    tgt_lang: "eng_Latn"
+    device: "cpu"
+    max_length: 512
+    num_beams: 5
+
+retiming:
+  strategy: "proportional_split"   # proportional_split | llm_resegment
+  allow_llm_resegment: false
+
+cache:
+  enabled: true
+  root: "cache"
+
+output:
+  root: "outputs"
+
+glossary_path: "configs/glossary.json"

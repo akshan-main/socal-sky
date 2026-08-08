@@ -1,0 +1,14 @@
+faster-whisper>=1.0.3
+PyYAML>=6.0
+numpy>=1.24
+# Translation backends (install only what you use)
+# IndicTrans2 path: AI4Bharat's models still use the pre-4.46 PreTrainedTokenizer
+# API and import transformers.onnx (removed in 4.46). Pin to a version that
+# matches what their custom modeling/tokenizer code was written against.
+transformers>=4.40,<4.46
+torch>=2.2
+sentencepiece>=0.2.0
+IndicTransToolkit>=1.0.3  # official AI4Bharat preprocessor for IndicTrans2
+# Evaluation
+jiwer>=3.0.4
+sacrebleu>=2.4.0
