@@ -1,0 +1,36 @@
+{
+  "name": "SKY quarterly center reports",
+  "version": "0.4.0",
+  "source": {
+    "sheet_id": "",
+    "reference_presentation_id": ""
+  },
+  "report": {
+    "zones": [
+      "East zone",
+      "West zone",
+      "Canada"
+    ],
+    "activities": [
+      "Foundation",
+      "Initiations",
+      "Introspection 1",
+      "Introspection 2",
+      "Introspection 3"
+    ],
+    "initiation_rule": "Follow the reference's combined Initiations row. Include the approved Agna/Anna, Shanthi, and Thuriam/Thuriyam program variants once per submitted count.",
+    "ignore_other_activities": true,
+    "output_format": "pptx",
+    "quarter_selection": "explicit; never silently assume a reporting period",
+    "unknown_zone_policy": "require mapping before final report",
+    "duplicate_policy": "flag possible duplicates; never silently discard records",
+    "missing_counts_policy": "flag and stop affected totals; never replace with zero"
+  },
+  "storage": {
+    "runtime_root": null,
+    "cloud_ephemeral": true
+  },
+  "communication": {
+    "source_documents_are_read_only": true
+  }
+}

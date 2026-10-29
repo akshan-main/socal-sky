@@ -1,0 +1,37 @@
+{
+  "sheet_name": "Sheet1",
+  "header_row": 1,
+  "row_grain": "event",
+  "columns": {
+    "date": "When was the program conducted?",
+    "zone": "Which Zone is the center located?",
+    "center": "Center/Studio Name?",
+    "activity": "Name of the Program?",
+    "participants": "No. Of Participants:"
+  },
+  "zone_map": {
+    "US East Zone": "East zone",
+    "US West Zone": "West zone",
+    "Canada": "Canada"
+  },
+  "activity_map": {
+    "Foundation Course": "Foundation",
+    "Agna & Shanthi initiation": "Initiations",
+    "Agna initiation": "Initiations",
+    "Shanti initiation": "Initiations",
+    "shanthi Initiation": "Initiations",
+    "Thuriyam": "Initiations",
+    "Agna / Shanthi / Thuriyam Initiations": "Initiations",
+    "Introspection 1": "Introspection 1",
+    "Introspection 2": "Introspection 2",
+    "Introspection 3": "Introspection 3"
+  },
+  "count_overrides": [],
+  "method": {
+    "period": "The selected reporting quarter is determined by event date, not submission timestamp.",
+    "initiation_group": "The reference reports one Initiations row. Single and combined Agna/Shanthi/Thuriyam entries count once. The source's original program wording remains in detail.",
+    "attendance": "Sum of reported participant attendance across submitted events, not unique individuals.",
+    "sessions": "Each nonblank form response describes one program event. Sessions are source-event counts, not distinct dates or course days.",
+    "source_edits": "None. Corrections are explicit, fingerprint-bound local overrides only."
+  }
+}
