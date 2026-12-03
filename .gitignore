@@ -28,3 +28,12 @@ data/samples/*
 # IDE
 .vscode/
 .idea/
+
+# Reporting secrets and runtime artifacts
+.env
+**/.streamlit/secrets.toml
+quarterly_reports/runtime-settings.json
+quarterly_reports/source/
+quarterly_reports/service/
+quarterly_reports/artifacts/
+quarterly_reports/.pytest_cache/

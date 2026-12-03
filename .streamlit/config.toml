@@ -1,0 +1,20 @@
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+fileWatcherType = "none"
+maxUploadSize = 25
+enableStaticServing = false
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = "none"
+
+[theme]
+base = "light"
+primaryColor = "#255f8d"
+backgroundColor = "#f6f8fa"
+secondaryBackgroundColor = "#edf1f3"
+textColor = "#243642"
+font = "system-ui, sans-serif"
