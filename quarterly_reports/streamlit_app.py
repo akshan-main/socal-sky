@@ -160,6 +160,8 @@ def show_error(error: Exception) -> None:
 def invalidate_analysis(*, clear_count_inputs: bool = True) -> None:
     st.session_state.pop("report_audit", None)
     st.session_state.pop("analysis_signature", None)
+    st.session_state.pop("report_source_basis", None)
+    st.session_state.pop("powerpoint_stage_error", None)
     st.session_state["prepared_downloads"] = {}
     if clear_count_inputs:
         for key in list(st.session_state):
@@ -189,6 +191,41 @@ def remember_analysis(app: ReportApplication, audit: dict) -> None:
     st.session_state["report_audit"] = audit
     st.session_state["analysis_signature"] = source_signature(status)
     st.session_state["prepared_downloads"] = {}
+    st.session_state.pop("powerpoint_stage_error", None)
+
+
+def generate_quarterly_report(app: ReportApplication, year: int, quarter: int) -> bool:
+    """Refresh linked data and analyze once, or use the explicitly chosen file."""
+    source_mode = st.session_state.get("workspace_status", {}).get("source_mode", "google")
+    use_saved = bool(source_mode != "local_upload" and st.session_state.get("refresh_failed") and st.session_state.get("saved_source_accepted"))
+    invalidate_analysis()
+    with app.lock:
+        if source_mode == "local_upload":
+            basis = "uploaded"
+        elif use_saved:
+            # A saved-data choice applies to one generation only. Another
+            # Generate action retries the linked source unless chosen again.
+            st.session_state["saved_source_accepted"] = False
+            basis = "saved_linked"
+        else:
+            st.session_state["saved_source_accepted"] = False
+            try:
+                result = app.service.refresh_sources()
+                read_status(app)
+            except Exception:
+                st.session_state["refresh_failed"] = True
+                raise
+            if result.get("status") != "refreshed":
+                st.session_state["refresh_failed"] = True
+                flash("The linked activity sheet could not be refreshed. No report was generated from older data. Retry, or explicitly choose Use saved data below.", "warning")
+                return False
+            st.session_state["refresh_failed"] = False
+            basis = "latest_linked"
+        audit = app.service.analyze(year, quarter)
+    remember_analysis(app, audit)
+    st.session_state["report_source_basis"] = basis
+    stage_powerpoint(app, year, quarter)
+    return True
 
 
 def report_ready(audit: dict | None) -> bool:
@@ -290,10 +327,30 @@ def download_widget(kind: str, label: str, *, primary: bool = False, key_suffix:
         st.download_button(label, data=saved["data"], file_name=saved["name"], mime=mime, key=f"download_{kind}{key_suffix}", type="primary" if primary else "secondary", on_click="ignore", width="stretch")
 
 
+def stage_powerpoint(app: ReportApplication, year: int, quarter: int) -> None:
+    """Prepare once for an explicit action; preserve results if export fails."""
+    st.session_state.pop("powerpoint_stage_error", None)
+    st.session_state.setdefault("prepared_downloads", {}).pop("pptx", None)
+    audit = st.session_state.get("report_audit")
+    if not (report_ready(audit) or review_export_allowed(audit)):
+        return
+    try:
+        prepare_download(app, year, quarter, "pptx")
+    except Exception as error:
+        st.session_state["powerpoint_stage_error"] = friendly_error(error)
+
+
 def display_summary(audit: dict) -> None:
+    from report_summary import summarize_report
+    summary = summarize_report(audit)
+    validation_notes = summary.get("validation_notes") or []
     ready, review = report_ready(audit), review_export_allowed(audit)
     pending = review_items(audit)
-    if ready:
+    if validation_notes:
+        st.error("The quarterly summary needs review before its totals can be used.")
+        for note in validation_notes:
+            st.warning(str(note))
+    elif ready:
         if audit.get("incomplete_current_quarter"):
             st.success("Ready as a partial-quarter report. Submitted attendance totals reconcile across the centers and zones.")
         else:
@@ -307,12 +364,19 @@ def display_summary(audit: dict) -> None:
     eligible = len(audit.get("included_rows", [])) + len(pending)
     centers = {(row.get("zone"), row.get("center")) for row in audit.get("included_rows", []) + pending if row.get("center")}
     col1, col2, col3 = st.columns(3)
-    col1.metric("Total attendance" if ready else "Known attendance", f"{total.get('participants', 0):,}" if total else "—")
+    col1.metric("Total attendance" if ready and not validation_notes else "Known attendance", f"{total.get('participants', 0):,}" if total else "—")
     col2.metric("Activity entries", f"{eligible:,}")
     col3.metric("Centers", f"{len(centers):,}")
     if pending:
         st.caption(f"Activity entries include {len(pending)} awaiting an attendance confirmation.")
-    st.caption("Attendance instances, not unique people. Known attendance excludes entries awaiting confirmation. Zero does not establish that no other activity took place.")
+    st.caption(summary.get("source_scope_note") or "Attendance instances, not unique people. Known attendance excludes entries awaiting confirmation. Zero does not establish that no other activity took place.")
+    if summary.get("highlights"):
+        st.subheader("What the submissions show")
+        for highlight in summary["highlights"][:4]:
+            st.write(highlight)
+    if summary.get("program_rows"):
+        st.subheader("Program totals")
+        st.dataframe(summary["program_rows"], hide_index=True, width="stretch")
     st.subheader("Zone totals")
     st.dataframe(zone_table(audit), hide_index=True, width="stretch")
     with st.expander("See the center and program breakdown"):
@@ -338,7 +402,7 @@ def display_count_review(app: ReportApplication, audit: dict, year: int, quarter
     if not items:
         return
     st.subheader("Confirm unclear attendance")
-    st.caption("Check with the center lead first. A confirmation changes the local report only; the original sheet stays unchanged.")
+    st.caption("Check with the center lead first. A confirmation updates this report only; the original sheet stays unchanged.")
     for item in items:
         identifier = str(item.get("semantic_id") or "")
         row = item.get("source_row")
@@ -364,6 +428,7 @@ def display_count_review(app: ReportApplication, audit: dict, year: int, quarter
                             with app.lock:
                                 updated = app.service.confirm_count(year, quarter, int(row), int(count), reason.strip(), expected_semantic_id=identifier)
                             remember_analysis(app, updated)
+                            stage_powerpoint(app, year, quarter)
                         flash("Count confirmation saved. The original sheet was not changed.")
                         st.rerun()
                     except Exception as error:
@@ -398,6 +463,8 @@ def display_saved_confirmations(app: ReportApplication, audit: dict) -> None:
                                 with app.lock:
                                     updated = app.service.revoke_count(decision_id, reason.strip())
                                 remember_analysis(app, updated)
+                            updated_period = updated.get("period", {})
+                            stage_powerpoint(app, updated_period["year"], updated_period["quarter"])
                             flash("Confirmation removed. Review the current source entry before finalizing.")
                             st.rerun()
                         except Exception as error:
@@ -405,11 +472,9 @@ def display_saved_confirmations(app: ReportApplication, audit: dict) -> None:
 
 
 def display_downloads(app: ReportApplication, audit: dict | None, year: int, quarter: int) -> None:
-    st.header("3. Download your report")
     if not audit:
-        st.caption("Your PowerPoint and supporting files will appear after the quarter has been analyzed.")
-        st.button("Prepare PowerPoint", disabled=True, type="primary", key="prepare_disabled")
         return
+    st.header("Save the report as PowerPoint")
     ready, review = report_ready(audit), review_export_allowed(audit)
     partial = ready and bool(audit.get("incomplete_current_quarter"))
     if ready or review:
@@ -420,18 +485,22 @@ def display_downloads(app: ReportApplication, audit: dict | None, year: int, qua
         else:
             st.caption("Editable PowerPoint with the quarterly summary and center details.")
         saved = st.session_state.get("prepared_downloads", {}).get("pptx")
-        label = "Download review PowerPoint" if review else "Download partial-quarter PowerPoint" if partial else "Download PowerPoint"
-        prepare_label = "Prepare review PowerPoint" if review else "Prepare partial-quarter PowerPoint" if partial else "Prepare PowerPoint"
+        label = "Save review PowerPoint" if review else "Save partial-quarter PowerPoint" if partial else "Save PowerPoint"
+        prepare_label = "Create review PowerPoint" if review else "Create partial-quarter PowerPoint" if partial else "Create PowerPoint"
+        if st.session_state.get("powerpoint_stage_error"):
+            st.warning("The quarterly results are available, but the PowerPoint could not be created. " + st.session_state["powerpoint_stage_error"])
         if not saved:
-            if st.button(prepare_label, type="primary", key="prepare_pptx", width="stretch"):
-                try:
-                    with st.spinner("Preparing your PowerPoint…"):
-                        prepare_download(app, year, quarter, "pptx")
-                    flash("Your partial-quarter PowerPoint is ready. Use the download button to save it." if partial else "Your PowerPoint is ready. Use the download button to save it.")
+            if st.button(prepare_label, type="secondary", key="prepare_pptx", width="stretch"):
+                with st.spinner("Creating the PowerPoint…"):
+                    stage_powerpoint(app, year, quarter)
+                st.rerun()
+        download_widget("pptx", label)
+        if saved:
+            with st.expander("PowerPoint options"):
+                if st.button("Create PowerPoint again", key="prepare_pptx", width="stretch"):
+                    with st.spinner("Creating another PowerPoint copy…"):
+                        stage_powerpoint(app, year, quarter)
                     st.rerun()
-                except Exception as error:
-                    show_error(error)
-        download_widget("pptx", label, primary=True)
     else:
         st.info("Resolve the source issues above before preparing a PowerPoint. You can download the full audit below.")
     with st.expander("Supporting files"):
@@ -513,6 +582,69 @@ def display_history(app: ReportApplication) -> None:
                 st.download_button("Download saved file", data=saved["data"], file_name=saved["name"], mime=mimetypes.guess_type(saved["name"])[0] or "application/octet-stream", on_click="ignore", key="history_download")
 
 
+def display_source_options(app: ReportApplication, status: dict) -> None:
+    source_available = status.get("status") == "ready"
+    uploaded_mode = status.get("source_mode") == "local_upload"
+    if st.session_state.get("refresh_failed"):
+        if uploaded_mode:
+            st.warning("The linked sheet could not be read. The uploaded spreadsheet remains selected.")
+        elif st.session_state.get("saved_source_accepted"):
+            st.info("Saved linked data is selected for the next report. It has not been refreshed.")
+        else:
+            st.warning("The latest linked refresh did not succeed. Generate quarterly report retries it. To use the existing saved copy instead, choose Use saved data first.")
+            if source_available and st.button("Use saved data", key="accept_saved_source"):
+                st.session_state["saved_source_accepted"] = True
+                st.rerun()
+    with st.expander("Use a spreadsheet file instead"):
+        st.caption("Optional fallback when the linked sheet is unavailable. The file must be an export of the original activity sheet.")
+        uploaded = st.file_uploader("Choose the activity spreadsheet", type=["xlsx", "csv", "tsv"], accept_multiple_files=False, key="source_upload", help="Excel (.xlsx) preserves source dates. Maximum 25 MiB.")
+        if st.button("Use this spreadsheet", disabled=uploaded is None, key="import_source"):
+            invalidate_analysis()
+            try:
+                if uploaded is None:
+                    raise ValueError("Choose an activity spreadsheet first.")
+                if uploaded.size > MAX_UPLOAD_BYTES:
+                    raise ValueError("Choose a file no larger than 25 MiB.")
+                with st.spinner("Reading the activity spreadsheet…"):
+                    with app.lock:
+                        app.service.import_source(uploaded.getvalue(), uploaded.name)
+                    fresh_status = read_status(app)
+                st.session_state["refresh_failed"] = False
+                st.session_state["saved_source_accepted"] = False
+                if fresh_status.get("status") != "ready":
+                    flash("The file was selected, but its columns or dates need attention. Use an unmodified Excel export of the original activity sheet.", "warning")
+                else:
+                    flash("The spreadsheet is selected. Choose Generate quarterly report to see its results.", "info")
+                st.rerun()
+            except Exception as error:
+                show_error(error)
+    with st.expander("Source options"):
+        st.caption("The event date selects the reporting quarter, not the submission date. Original Google documents stay unchanged.")
+        if uploaded_mode:
+            st.caption("The uploaded spreadsheet is active. Switch to the linked sheet here only when needed.")
+        else:
+            st.caption("Generate quarterly report normally refreshes the linked activity sheet and calculates the quarter in one step.")
+        if st.button("Use linked sheet instead" if uploaded_mode else "Refresh linked source only", key="refresh_source"):
+            invalidate_analysis()
+            st.session_state["saved_source_accepted"] = False
+            try:
+                with st.spinner("Reading the linked activity sheet…"):
+                    with app.lock:
+                        result = app.service.refresh_sources()
+                    read_status(app)
+                st.session_state["refresh_failed"] = result.get("status") != "refreshed"
+                if st.session_state["refresh_failed"]:
+                    flash("The linked source could not be refreshed. No quarterly results were generated.", "warning")
+                else:
+                    flash("The linked source is selected. Choose Generate quarterly report to see the quarter’s results.", "info")
+                st.rerun()
+            except Exception as error:
+                st.session_state["refresh_failed"] = True
+                show_error(error)
+        if not source_available and status.get("message"):
+            st.caption(friendly_error(ValueError(str(status["message"]))))
+
+
 def main() -> None:
     bundled_project = Path(__file__).resolve().parent
     project = bundled_project if globals().get("_SKY_REPORT_CLOUD_ENTRY") else Path(os.environ.get("SKY_REPORT_PROJECT", str(bundled_project))).absolute()
@@ -552,7 +684,7 @@ def main() -> None:
         st.stop()
     if st.session_state.get("report_audit") and st.session_state.get("analysis_signature") != source_signature(status):
         invalidate_analysis()
-        flash("The source or a saved confirmation changed. Analyze the quarter again before downloading a report.", "warning")
+        flash("The source or a saved confirmation changed. Generate the quarterly results again before saving a report.", "warning")
     default_year, default_quarter = latest_completed()
     st.session_state.setdefault("report_year", default_year)
     st.session_state.setdefault("report_quarter", default_quarter)
@@ -576,7 +708,7 @@ def main() -> None:
             if status.get("last_refresh") and source_mode != "local_upload":
                 st.caption("Last refresh: " + str(status["last_refresh"])[:16].replace("T", " ") + " UTC")
         else:
-            st.caption("Load a source to begin.")
+            st.caption("Read when the report is generated.")
         with st.expander("Files and privacy"):
             if _CLOUD_MODE:
                 st.caption("Original Google documents stay unchanged. Your uploads, confirmations and history are separate from other browser sessions.")
@@ -590,8 +722,8 @@ def main() -> None:
         st.divider()
         st.caption("Foundation, Initiations and Introspection 1, 2 and 3 are included. Other topics are excluded.")
     st.caption("CENTER ACTIVITY REPORTING")
-    st.title("Quarterly reports")
-    st.write("Load your activity data, check the attendance, and download a PowerPoint.")
+    st.title("Quarterly activity report")
+    st.write("Read the linked activity sheet, see the quarter’s results, then save a PowerPoint.")
     if _CLOUD_MODE:
         st.caption("Temporary browser session. Your uploads and confirmations are not shared with other sessions. Download needed reports before leaving.")
     st.caption(f"{period_label(year, quarter)} · {period_range(year, quarter)}")
@@ -605,83 +737,37 @@ def main() -> None:
     if message:
         getattr(st, message[0])(message[1])
     with st.container(border=True):
-        st.header("1. Load your activity data")
-        st.caption("Refresh the linked activity sheet, or load an Excel export of the original sheet.")
-        left, right = st.columns([2, 3])
-        if left.button("Refresh linked sheet", type="primary", width="stretch", key="refresh_source"):
-            invalidate_analysis()
-            try:
-                with st.spinner("Getting the latest submitted activities…"):
-                    with app.lock:
-                        result = app.service.refresh_sources()
-                    read_status(app)
-                if result.get("status") != "refreshed":
-                    st.session_state["refresh_failed"] = True
-                    st.session_state["saved_source_accepted"] = False
-                    flash("The linked files could not be refreshed. Upload a current export, or explicitly choose the saved source below.", "warning")
-                else:
-                    st.session_state["refresh_failed"] = False
-                    st.session_state["saved_source_accepted"] = True
-                    flash("The linked sources are refreshed. Analyze the selected quarter to review its attendance.")
-                st.rerun()
-            except Exception as error:
-                st.session_state["refresh_failed"] = True
-                st.session_state["saved_source_accepted"] = False
-                show_error(error)
-        if source_available:
-            right.caption("A saved source is available. Refresh it above to include the latest changes, or analyze the saved copy.")
+        st.subheader(period_label(year, quarter))
+        if source_mode == "local_upload":
+            st.caption("Source: uploaded spreadsheet. This report uses the selected file.")
+        elif st.session_state.get("refresh_failed") and st.session_state.get("saved_source_accepted"):
+            st.caption("Source: saved linked data, explicitly selected for this report.")
         else:
-            right.caption("The report uses event dates to select this quarter, not submission dates.")
-        with st.expander("Use an Excel or CSV file instead"):
-            uploaded = st.file_uploader("Choose the original activity-sheet export", type=["xlsx", "csv", "tsv"], accept_multiple_files=False, key="source_upload", help="Excel (.xlsx) is recommended because it preserves source dates. Maximum 25 MiB.")
-            if st.button("Load this file", disabled=uploaded is None, key="import_source"):
-                invalidate_analysis()
-                try:
-                    if uploaded is None:
-                        raise ValueError("Choose an activity file first.")
-                    if uploaded.size > MAX_UPLOAD_BYTES:
-                        raise ValueError("Choose a file no larger than 25 MiB.")
-                    with st.spinner("Reading the activity file…"):
-                        with app.lock:
-                            app.service.import_source(uploaded.getvalue(), uploaded.name)
-                        fresh_status = read_status(app)
-                    st.session_state["refresh_failed"] = False
-                    st.session_state["saved_source_accepted"] = True
-                    if fresh_status.get("status") != "ready":
-                        flash("The file was loaded, but its columns or dates need attention. Use an unmodified Excel export of the original activity sheet.", "warning")
-                    else:
-                        flash("Your file is loaded. Analyze the selected quarter to review its attendance.")
-                    st.rerun()
-                except Exception as error:
-                    show_error(error)
-        failed_refresh = st.session_state.get("refresh_failed", False)
-        if failed_refresh:
-            st.warning("The latest refresh did not succeed. A saved copy must be chosen explicitly before it can be analyzed.")
-            if source_available and st.button("Use the existing saved source", key="accept_saved_source"):
-                st.session_state["saved_source_accepted"] = True
-                flash("The next analysis will use the existing saved source, not a successful new refresh.", "info")
-                st.rerun()
-        if not source_available and status.get("message"):
-            st.warning(friendly_error(ValueError(str(status["message"]))))
-        analyze_allowed = source_available and (not failed_refresh or st.session_state.get("saved_source_accepted", False))
-        if st.button("Analyze this quarter", disabled=not analyze_allowed, key="analyze_quarter", width="stretch"):
-            invalidate_analysis()
+            st.caption("Source: linked activity sheet. Generate reads its latest submissions and calculates the selected quarter.")
+        if st.button("Generate quarterly report", type="primary", disabled=source_mode == "local_upload" and not source_available, key="analyze_quarter", width="stretch"):
             try:
-                with st.spinner("Checking the quarter and reconciling attendance…"):
-                    with app.lock:
-                        audit = app.service.analyze(year, quarter)
-                    remember_analysis(app, audit)
+                with st.spinner("Reading activities and calculating the quarter…"):
+                    generate_quarterly_report(app, year, quarter)
+                st.rerun()
             except Exception as error:
                 show_error(error)
+        display_source_options(app, status)
     st.divider()
-    st.header("2. Review the attendance")
+    st.header("Quarterly results")
     audit = st.session_state.get("report_audit")
     if audit:
+        basis = st.session_state.get("report_source_basis")
+        if basis == "saved_linked":
+            st.warning("These results use saved linked data because the latest refresh did not succeed.")
+        elif basis == "uploaded":
+            st.caption("Results from the uploaded spreadsheet.")
+        elif basis == "latest_linked":
+            st.caption("Results from the latest linked activity sheet.")
         display_summary(audit)
         display_count_review(app, audit, year, quarter)
         display_saved_confirmations(app, audit)
     else:
-        st.info("Load a source and analyze the selected quarter. Your attendance summary and any unclear counts will appear here.")
+        st.info("Choose a quarter in the sidebar and select Generate quarterly report. The app reads the linked activity sheet and shows program totals, zone totals and entries that need review here.")
     st.divider()
     display_downloads(app, audit, year, quarter)
     st.divider()

@@ -45,6 +45,8 @@ class CloudSessionUITests(unittest.TestCase):
         self.runtime_tmp.mkdir()
         self.environment = patch.dict(os.environ, {"TMPDIR": str(self.runtime_tmp), "SKY_REPORT_MODE": "cloud", "SKY_REPORT_PROJECT": str(self.project), "SKY_REPORT_WORKSPACE": str(self.root / "must-not-be-created"), "SKY_REPORT_TOKEN": "unrelated-local-launch-token", "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"})
         self.environment.start()
+        self.network = patch("urllib.request.urlopen", side_effect=AssertionError("Synthetic browser fixtures must not contact Google"))
+        self.network_mock = self.network.start()
         self.temp_setting = patch.object(tempfile, "tempdir", str(self.runtime_tmp))
         self.temp_setting.start()
         st.cache_resource.clear()
@@ -58,8 +60,10 @@ class CloudSessionUITests(unittest.TestCase):
                 pass
         st.cache_resource.clear()
         self.temp_setting.stop()
+        self.network.stop()
         self.environment.stop()
         self.temporary.cleanup()
+        self.assertEqual(self.network_mock.call_count, 0, "Opening or rerendering the app must not fetch linked documents")
 
     def new_app(self, *, source_ids=True):
         app = AppTest.from_file(str(PROJECT / "streamlit_app.py"), default_timeout=20)
@@ -141,7 +145,9 @@ class CloudSessionUITests(unittest.TestCase):
         self.assert_clean(first)
         self.assert_clean(second)
         self.assertFalse(self.button(first, key="analyze_quarter").disabled)
-        self.assertTrue(self.button(second, key="analyze_quarter").disabled)
+        self.assertFalse(self.button(second, key="analyze_quarter").disabled, "A new session can generate by downloading its configured linked source")
+        self.assertEqual(second_service.status()["status"], "source_required")
+        self.assertNotIn("report_audit", second.session_state)
         self.assertEqual(second_service.history(), [])
         second_service.import_source(self.csv_bytes(20), "example-b.csv")
         second.run()
@@ -199,7 +205,8 @@ class CloudSessionUITests(unittest.TestCase):
         self.assertFalse(old_workspace.exists())
         self.assertNotIn("report_audit", app.session_state)
         self.assertNotIn("prepared_downloads", app.session_state)
-        self.assertTrue(self.button(app, key="analyze_quarter").disabled)
+        self.assertFalse(self.button(app, key="analyze_quarter").disabled)
+        self.assertEqual(app.session_state["_sky_reports_cloud_application_v1"]["application"].service.status()["status"], "source_required")
 
     def test_source_id_changes_start_a_new_session_and_clear_previous_data(self):
         from service import WorkspaceService
@@ -217,7 +224,8 @@ class CloudSessionUITests(unittest.TestCase):
         self.assertNotEqual(app.session_state[SESSION_KEY].session_id, old_session.session_id)
         self.assertFalse(old_workspace.exists())
         self.assertNotIn("report_audit", app.session_state)
-        self.assertTrue(self.button(app, key="analyze_quarter").disabled)
+        self.assertFalse(self.button(app, key="analyze_quarter").disabled)
+        self.assertEqual(app.session_state["_sky_reports_cloud_application_v1"]["application"].service.status()["status"], "source_required")
 
 
 if __name__ == "__main__":

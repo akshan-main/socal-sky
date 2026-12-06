@@ -1,9 +1,14 @@
 # SKY quarterly reports
 
-Prepare an editable quarterly PowerPoint from the center activity sheet.
-The interface has three steps: load the sheet, review attendance, and download
-the report. It includes East, West, and Canada, with Foundation, Initiations,
-and Introspection 1, 2, and 3. Other topics are excluded.
+Select a quarter and choose **Generate quarterly report**. The app reads the
+linked activity sheet, calculates the quarter's results, and prepares an editable
+PowerPoint. Review the results, then choose **Save PowerPoint**.
+
+The analysis covers East, West, and Canada, with Foundation, Initiations,
+and Introspection 1, 2, and 3. It shows zone and program totals, center
+breakdowns, source coverage, and entries that need review. Other topics are
+excluded. Written highlights summarize the selected source entries and their
+review status.
 
 Counts represent submitted attendance instances, not unique people. An unclear
 count stays pending until someone confirms it with a reason. Current-quarter
@@ -27,13 +32,14 @@ The sheet ID is the part between `/d/` and `/edit` in the activity-sheet URL.
 The reference ID is the corresponding part of the presentation URL. Configure
 both source IDs to connect the reporting workspace to those documents.
 
-Select **Deploy**. Open the app URL, then refresh the sheet or upload its
-original export to prepare a report. The hosted app
-requires no local Python installation.
+Select **Deploy**. Open the app URL, select the reporting quarter, and choose
+**Generate quarterly report**. The hosted app requires no local Python installation.
 
-Google documents must permit downloading from the server. If refresh cannot
-access them, upload an XLSX, CSV, or TSV export with the original headers.
-Use the original Excel export when possible so dates remain intact.
+Google documents must permit downloading from the server. If the linked sheet
+cannot be read, open **Use a spreadsheet file instead** and load an XLSX, CSV,
+or TSV export with the original headers. Excel exports preserve dates most reliably.
+A failed refresh does not silently use an older copy; using saved data requires
+an explicit choice. An uploaded file remains the active source until changed.
 
 ## Only this reporting interface runs
 

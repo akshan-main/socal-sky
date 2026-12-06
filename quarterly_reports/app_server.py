@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import zipfile
 import uuid
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 MAX_JSON_BYTES = 1024 * 1024
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 STATIC_FILES = {"/":"index.html", "/index.html":"index.html", "/app.js":"app.js", "/styles.css":"styles.css"}

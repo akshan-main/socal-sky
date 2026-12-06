@@ -3,7 +3,8 @@
 ## Quarterly reporting website
 
 The reporting app turns center activity submissions into editable PowerPoint
-reports for East, West, and Canada. Its simple flow is **load, review, download**.
+reports for East, West, and Canada. Select a quarter, generate the results,
+review the activity analysis, and save the PowerPoint.
 
 Deploy `quarterly_reports/cloud_app.py` on Streamlit Community Cloud with Python
 3.12. Read the [reporting deployment guide](quarterly_reports/README.md) and

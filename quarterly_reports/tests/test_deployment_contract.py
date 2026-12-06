@@ -15,7 +15,7 @@ from xml.etree import ElementTree as ET
 
 
 ALLOWED = {
-    "cloud_app.py", "cloud_runtime.py", "streamlit_app.py", "engine.py",
+    "cloud_app.py", "cloud_runtime.py", "streamlit_app.py", "engine.py", "report_summary.py",
     "service.py", "app_server.py", "portable_pptx.py", "reconciliation.py",
     "requirements.txt", "mapping.json", "project.json", "README.md",
     "DEPLOYMENT.md", ".gitignore", ".streamlit/config.toml",
@@ -25,9 +25,9 @@ ALLOWED = {
     "tests/test_portable_pptx.py", "tests/test_service.py",
     "tests/test_streamlit_app.py", "tests/test_app_server.py",
     "tests/test_reconciliation.py", "tests/test_streamlit_cloud_ui.py",
-    "tests/test_deployment_contract.py",
+    "tests/test_deployment_contract.py", "tests/test_report_summary.py",
 }
-REQUIRED = {"cloud_app.py", "cloud_runtime.py", "streamlit_app.py", "engine.py", "service.py", "app_server.py", "portable_pptx.py", "requirements.txt", "mapping.json", "assets/report-template.pptx"}
+REQUIRED = {"cloud_app.py", "cloud_runtime.py", "streamlit_app.py", "engine.py", "report_summary.py", "service.py", "app_server.py", "portable_pptx.py", "requirements.txt", "mapping.json", "assets/report-template.pptx"}
 PRIVATE_PATH_PATTERNS = (
     ("creator home path", re.compile(r"/(?:Users|home)/[^/\s\"']+", re.I)),
     ("local external-drive path", re.compile(r"/" + "Volumes" + r"/[^/\n\r\"']+", re.I)),
