@@ -17,7 +17,7 @@ Translated timestamped subtitle generation for authorized SOCAL SKY video conten
 
 See [PHASE1.md](PHASE1.md) for the full design spec.
 
-Most of the code is about developing this, to run it on colab using T4 gpu just copy paste colab_socal.py
+For a Google Colab session with a T4 GPU, run `colab_socal.py`.
 
 ## Quick start
 
@@ -47,8 +47,8 @@ Outputs land in `outputs/<video_id>.{ta,en}.{srt,vtt,txt}`, plus a
 
 ## Translators
 
-- `passthrough` — copies Tamil text into English column. For pipeline smoke
-  tests when you don't want to load a model.
+- `passthrough` — copies Tamil text into the English column for pipeline smoke
+  tests without loading a translation model.
 - `indictrans2` — AI4Bharat IndicTrans2 (1B). Local, no API.
 - `llm` — placeholder for an OpenAI/Anthropic-compatible API translator.
   Disabled by default to honor the "no API cost" constraint in PHASE1.md.

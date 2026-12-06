@@ -1,4 +1,4 @@
-"""Standard-library application service for Gopal's local reporting workspace.
+"""Standard-library service for source review and quarterly reporting.
 
 Project source/configuration is read from ``project_dir``. Every state change,
 source snapshot, decision, analysis, and export is stored under the explicitly

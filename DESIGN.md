@@ -39,8 +39,8 @@ already speaks.
   so a future breaking change can be detected at load time.
 - Stable IDs are `<type>_<start_centi>_<end_centi>_<short_hash>` — sortable,
   deterministic across re-runs (idempotent), and survive renumbering when the
-  merger inserts or removes a block. Avoids the "you re-ran and now `card_42`
-  means something completely different" trap.
+  merger inserts or removes a block. This prevents an existing ID from
+  referring to a different card after a rerun.
 
 ---
 
@@ -102,9 +102,8 @@ that we can hash, share, and re-run against.
 - **`audio_hash`** is the SHA-256 of the *normalized* WAV, so re-encoding the
   source video doesn't accidentally hit a stale cache.
 - **`params_hash`** is a SHA-256 of the canonicalized JSON of the params dict.
-  This makes cache invalidation explicit: bump the model, the params hash
-  changes, the cache misses, you get a fresh run. No "did it use the new
-  config or the old?" guesswork.
+  A model or parameter change produces a new hash and a cache miss, so the
+  next run uses the updated configuration.
 - Atomic writes via `tmp + os.replace` — interrupting a run never produces a
   half-written cache file that poisons the next run.
 
@@ -343,10 +342,9 @@ slotted in without touching the rest of the pipeline. `build_translator` in
 
 **Translators shipped**
 
-- **`passthrough`** — copies Tamil into the English column. Looks silly but is
-  load-bearing: it lets you exercise every other stage of the pipeline on real
-  audio without downloading 4 GB of IndicTrans2 weights. We used it for the
-  first real-data smoke test in this very session.
+- **`passthrough`** — copies Tamil into the English column to exercise the
+  remaining pipeline stages on real audio without downloading IndicTrans2
+  model weights. This mode supports smoke tests without a translation model.
 - **`indictrans2`** — AI4Bharat 1B, lazy-loaded so importing the module
   doesn't pull torch.
 - **`llm`** — placeholder that raises `NotImplementedError` until the operator
@@ -377,9 +375,8 @@ treats every sentence in isolation and produces stilted English.
 
 [src/retiming.py](src/retiming.py)
 
-This is the genuinely hard problem and the place where the original PHASE1
-draft was weakest. The interview narrative for this stage is the most
-important.
+Re-timing maps translated text to subtitle cards while preserving the original
+time range and meeting readability constraints.
 
 **The core difficulty**
 
@@ -536,8 +533,8 @@ creep.
 **Edge cases handled**
 
 - **Missing input file** → exit 2 with a clear message, not a stack trace.
-- **Translator missing its backend deps** → lazy import means it fails *when
-  you ask for it*, not at startup, so `--translator passthrough` works on a
+- **Translator missing its backend deps** → lazy import raises an error when
+  that translator is selected, so `--translator passthrough` works on a
   machine without torch installed.
 - **Re-runs are idempotent** by virtue of the content-hash cache; deleting
   `cache/<hash>/` is the single documented "force fresh" knob.

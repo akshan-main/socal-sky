@@ -261,7 +261,7 @@ Tamil audio → Tamil transcript → English translation
 
 This gives an audit layer.
 
-Vocabulary: **audit layer** means a checkpoint that lets you inspect where the system made a mistake.
+Vocabulary: an **audit layer** is a checkpoint for inspecting intermediate results and locating errors.
 
 ---
 
@@ -798,9 +798,8 @@ cache/
         cards.json
 ```
 
-This makes development survivable.
-
-Vocabulary: **survivable dev loop** means you can iterate without waiting forever each time. Very underrated. Very unsexy. Very necessary.
+Saving intermediate artifacts allows individual stages to be rerun without
+repeating the entire pipeline.
 
 ---
 
@@ -837,9 +836,8 @@ Number of glossary misses
 Human eyeball review
 ```
 
-Do not rely only on vibes.
-
-Vocabulary: **harness** means a repeatable testing setup. In this case, an evaluation harness prevents you from saying "it feels better" when it actually got worse.
+Vocabulary: a **harness** is a repeatable testing setup. An evaluation harness
+measures changes in quality and detects regressions alongside human review.
 
 ---
 
@@ -1136,7 +1134,7 @@ cache:
 
 ## One important decision
 
-Because the user previously said **no API cost**, the default should be:
+The default configuration must incur no paid API costs:
 
 ```text
 local ASR + local translation + proportional re-timing
@@ -1149,15 +1147,14 @@ translator = pluggable
 retimer = pluggable
 ```
 
-So if SOCAL later says quality matters more than zero API cost, you can switch to:
+If translation quality takes priority over zero API cost, an optional
+configuration can use:
 
 ```text
 LLM translation + LLM re-segmentation
 ```
 
 without rewriting the whole pipeline.
-
-That is the correct middle ground.
 
 ---
 

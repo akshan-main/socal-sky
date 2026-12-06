@@ -1,6 +1,6 @@
-"""Simple local reporting workspace for center leads and Gopal.
+"""Quarterly reporting interface for local and hosted workspaces.
 
-The launcher supplies the project and existing working-drive paths. Source
+The launcher or cloud runtime supplies the project and working-folder paths. Source
 downloads, decisions and generated files are owned by WorkspaceService; this
 interface keeps only its current view and prepared download bytes in memory.
 """

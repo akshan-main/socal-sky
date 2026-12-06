@@ -28,9 +28,9 @@ The reference ID is the corresponding part of the presentation URL. Use a
 strong shared workspace password and give it privately to report coordinators.
 The app stays closed until a password and valid source IDs are configured.
 
-Select **Deploy**. Gopal can then open the app URL, enter the shared password,
-refresh the sheet or upload its original export, and prepare a report.
-He does not need to install Python on his computer to use the hosted page.
+Select **Deploy**. Open the app URL, enter the workspace password, then refresh
+the sheet or upload its original export to prepare a report. The hosted app
+requires no local Python installation.
 
 Google documents must permit downloading from the server. If refresh cannot
 access them, upload an XLSX, CSV, or TSV export with the original headers.
