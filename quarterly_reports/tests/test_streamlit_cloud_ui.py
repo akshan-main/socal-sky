@@ -1,4 +1,4 @@
-"""Password and browser-session isolation tests with controlled synthetic fixtures."""
+"""Direct cloud entry and isolated browser-session tests with synthetic fixtures."""
 import csv
 import io
 import json
@@ -20,12 +20,11 @@ except ImportError:
 
 PROJECT = Path(__file__).resolve().parents[1]
 SESSION_KEY = "_sky_reports_cloud_session_v1"
-PASSWORD = "synthetic-test-password-only"
 SOURCE_IDS = {"SKY_REPORT_SHEET_ID": "synthetic-sheet-id", "SKY_REPORT_REFERENCE_ID": "synthetic-reference-id"}
 
 
 @unittest.skipIf(AppTest is None, "Streamlit AppTest is optional outside the app environment")
-class CloudAccessTests(unittest.TestCase):
+class CloudSessionUITests(unittest.TestCase):
     def setUp(self):
         import cloud_runtime
         self.runtime = cloud_runtime
@@ -44,7 +43,7 @@ class CloudAccessTests(unittest.TestCase):
         self.columns = [mapping["columns"][field] for field in ("date", "zone", "center", "activity", "participants")]
         self.runtime_tmp = self.root / "runtime"
         self.runtime_tmp.mkdir()
-        self.environment = patch.dict(os.environ, {"TMPDIR": str(self.runtime_tmp), "SKY_REPORT_MODE": "cloud", "SKY_REPORT_PROJECT": str(self.project), "SKY_REPORT_WORKSPACE": str(self.root / "must-not-be-created"), "SKY_REPORT_TOKEN": "unrelated-local-launch-token", "SKY_REPORT_ALLOW_TEST_PASSWORD": "0", "SKY_REPORT_PASSWORD": "must-not-be-used-without-test-switch", "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"})
+        self.environment = patch.dict(os.environ, {"TMPDIR": str(self.runtime_tmp), "SKY_REPORT_MODE": "cloud", "SKY_REPORT_PROJECT": str(self.project), "SKY_REPORT_WORKSPACE": str(self.root / "must-not-be-created"), "SKY_REPORT_TOKEN": "unrelated-local-launch-token", "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"})
         self.environment.start()
         self.temp_setting = patch.object(tempfile, "tempdir", str(self.runtime_tmp))
         self.temp_setting.start()
@@ -62,10 +61,8 @@ class CloudAccessTests(unittest.TestCase):
         self.environment.stop()
         self.temporary.cleanup()
 
-    def new_app(self, *, password=PASSWORD, source_ids=True):
+    def new_app(self, *, source_ids=True):
         app = AppTest.from_file(str(PROJECT / "streamlit_app.py"), default_timeout=20)
-        if password is not None:
-            app.secrets["SKY_REPORT_PASSWORD"] = password
         if source_ids:
             app.secrets.update(SOURCE_IDS)
         self.apps.append(app)
@@ -78,11 +75,6 @@ class CloudAccessTests(unittest.TestCase):
 
     def button(self, app, *, key=None, label=None):
         return next(item for item in app.button if (key is None or item.key == key) and (label is None or item.label == label))
-
-    def login(self, app, password=PASSWORD):
-        next(item for item in app.text_input if item.key == "_sky_cloud_password").set_value(password)
-        self.button(app, label="Open reporting workspace").click().run()
-        self.assert_clean(app)
 
     def csv_bytes(self, attendance):
         stream = io.StringIO(newline="")
@@ -99,66 +91,45 @@ class CloudAccessTests(unittest.TestCase):
         next(item for item in app.selectbox if item.key == "report_quarter").set_value(3).run()
         self.assert_clean(app)
 
-    def test_missing_password_fails_closed_before_workspace_creation(self):
-        with patch.object(self.runtime, "prepare_session", wraps=self.runtime.prepare_session) as prepare:
-            app = self.new_app(password="REPLACE_WITH_A_STRONG_SHARED_PASSWORD")
-        self.assertEqual(prepare.call_count, 0)
-        self.assertNotIn(SESSION_KEY, app.session_state)
-        self.assertEqual(len(app.text_input), 0)
-        self.assertTrue(any("being prepared" in item.value for item in app.info))
-        self.assertFalse((self.root / "must-not-be-created").exists())
-        self.assertEqual(list(self.runtime_tmp.iterdir()), [])
-
-    def test_wrong_password_then_correct_password_and_rotation(self):
-        with patch.object(self.runtime, "prepare_session", wraps=self.runtime.prepare_session) as prepare:
-            app = self.new_app()
-            self.login(app, "incorrect-synthetic-password")
-            self.assertEqual(prepare.call_count, 0)
-            self.assertNotIn(SESSION_KEY, app.session_state)
-            self.assertTrue(any("not recognized" in item.value for item in app.error))
-            self.login(app)
-            self.assertGreaterEqual(prepare.call_count, 1)
-        session = app.session_state[SESSION_KEY]
-        old_workspace = Path(session.workspace)
-        self.assertTrue(old_workspace.is_dir())
-        self.assertNotIn("report_audit", app.session_state)
-        self.assertTrue(any(item.key == "analyze_quarter" for item in app.button))
-        self.assertFalse(any("launcher" in item.value.lower() for item in app.info))
-        self.assertEqual(app.session_state["_sky_cloud_password"], "")
-        app.secrets["SKY_REPORT_PASSWORD"] = "rotated-synthetic-password"
-        app.run()
-        self.assert_clean(app)
-        self.assertNotIn(SESSION_KEY, app.session_state)
-        self.assertFalse(old_workspace.exists())
-        self.assertTrue(any(item.key == "_sky_cloud_password" for item in app.text_input))
-
     def test_missing_source_ids_stops_before_allocating_a_session(self):
         with patch.object(self.runtime, "prepare_session", wraps=self.runtime.prepare_session) as prepare:
             app = self.new_app(source_ids=False)
-            self.login(app)
         self.assertEqual(prepare.call_count, 0)
         self.assertNotIn(SESSION_KEY, app.session_state)
+        self.assertEqual(len(app.text_input), 0)
         self.assertTrue(any("not been connected" in item.value for item in app.info))
         self.assertEqual(list(self.runtime_tmp.iterdir()), [])
 
-    def test_hosted_entrypoint_cannot_use_the_local_test_password_fallback(self):
-        script = "import runpy\nrunpy.run_path(" + repr(str(PROJECT / "streamlit_app.py")) + ", run_name='__main__', init_globals={'_SKY_REPORT_CLOUD_ENTRY': True})\n"
-        with patch.dict(os.environ, {"SKY_REPORT_ALLOW_TEST_PASSWORD": "1", "SKY_REPORT_PASSWORD": PASSWORD}):
-            with patch.object(self.runtime, "prepare_session", wraps=self.runtime.prepare_session) as prepare:
-                app = AppTest.from_string(script, default_timeout=20)
-                app.secrets.update(SOURCE_IDS)
-                self.apps.append(app)
-                app.run()
-                self.assert_clean(app)
-        self.assertEqual(prepare.call_count, 0)
+    def test_configured_cloud_opens_directly_and_ignores_local_launcher_environment(self):
+        app = self.new_app()
+        session = app.session_state[SESSION_KEY]
+        original_application = app.session_state["_sky_reports_cloud_application_v1"]["application"]
+        self.assertTrue(Path(session.workspace).is_dir())
+        self.assertTrue(any(item.key == "analyze_quarter" for item in app.button))
+        self.assertTrue(any(item.key == "cloud_new_session" for item in app.button))
         self.assertEqual(len(app.text_input), 0)
-        self.assertTrue(any("being prepared" in item.value for item in app.info))
+        self.assertFalse(any("launcher" in item.value.lower() for item in app.info))
+        self.assertFalse((self.root / "must-not-be-created").exists())
+        self.assertEqual(os.environ["SKY_REPORT_WORKSPACE"], str(self.root / "must-not-be-created"))
+        app.run()
+        self.assert_clean(app)
+        self.assertIs(app.session_state["_sky_reports_cloud_application_v1"]["application"], original_application)
 
-    def test_two_signed_in_browser_sessions_do_not_share_sources_or_decisions(self):
+    def test_hosted_entrypoint_opens_directly_with_configured_sources(self):
+        script = "import runpy\nrunpy.run_path(" + repr(str(PROJECT / "streamlit_app.py")) + ", run_name='__main__', init_globals={'_SKY_REPORT_CLOUD_ENTRY': True})\n"
+        app = AppTest.from_string(script, default_timeout=20)
+        app.secrets.update(SOURCE_IDS)
+        self.apps.append(app)
+        app.run()
+        self.assert_clean(app)
+        self.assertIn(SESSION_KEY, app.session_state)
+        self.assertEqual(len(app.text_input), 0)
+        self.assertTrue(any(item.key == "analyze_quarter" for item in app.button))
+        self.assertEqual(len(app.error), 0)
+
+    def test_two_anonymous_browser_sessions_keep_sources_and_decisions_separate(self):
         from service import WorkspaceService
         first, second = self.new_app(), self.new_app()
-        self.login(first)
-        self.login(second)
         first_session, second_session = first.session_state[SESSION_KEY], second.session_state[SESSION_KEY]
         self.assertNotEqual(first_session.session_id, second_session.session_id)
         self.assertNotEqual(first_session.workspace, second_session.workspace)
@@ -202,17 +173,17 @@ class CloudAccessTests(unittest.TestCase):
         self.assertEqual(second_service.status()["decisions"], [])
         self.assertEqual(second.session_state["report_audit"]["provisional_totals"]["participants"], 20)
         first_workspace = Path(first_session.workspace)
-        self.button(first, key="cloud_sign_out").click().run()
+        self.button(first, key="cloud_new_session").click().run()
         self.assert_clean(first)
-        self.assertNotIn(SESSION_KEY, first.session_state)
         self.assertFalse(first_workspace.exists())
+        self.assertNotEqual(first.session_state[SESSION_KEY].session_id, first_session.session_id)
         self.assertTrue(Path(second_session.workspace).is_dir())
+        self.assertNotIn("report_audit", first.session_state)
         self.assertEqual(os.environ["SKY_REPORT_WORKSPACE"], str(self.root / "must-not-be-created"))
 
     def test_expired_session_clears_old_analysis_and_downloads(self):
         from service import WorkspaceService
         app = self.new_app()
-        self.login(app)
         old_session = app.session_state[SESSION_KEY]
         old_workspace = Path(old_session.workspace)
         WorkspaceService(old_session.project_dir, old_session.workspace).import_source(self.csv_bytes(10), "example.csv")
@@ -228,6 +199,24 @@ class CloudAccessTests(unittest.TestCase):
         self.assertFalse(old_workspace.exists())
         self.assertNotIn("report_audit", app.session_state)
         self.assertNotIn("prepared_downloads", app.session_state)
+        self.assertTrue(self.button(app, key="analyze_quarter").disabled)
+
+    def test_source_id_changes_start_a_new_session_and_clear_previous_data(self):
+        from service import WorkspaceService
+        app = self.new_app()
+        old_session = app.session_state[SESSION_KEY]
+        old_workspace = Path(old_session.workspace)
+        WorkspaceService(old_session.project_dir, old_session.workspace).import_source(self.csv_bytes(10), "example.csv")
+        app.run()
+        self.select_fixture_period(app)
+        self.button(app, key="analyze_quarter").click().run()
+        self.assertIn("report_audit", app.session_state)
+        app.secrets["SKY_REPORT_SHEET_ID"] = "synthetic-replacement-sheet-id"
+        app.run()
+        self.assert_clean(app)
+        self.assertNotEqual(app.session_state[SESSION_KEY].session_id, old_session.session_id)
+        self.assertFalse(old_workspace.exists())
+        self.assertNotIn("report_audit", app.session_state)
         self.assertTrue(self.button(app, key="analyze_quarter").disabled)
 
 

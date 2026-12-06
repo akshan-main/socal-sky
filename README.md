@@ -7,7 +7,7 @@ reports for East, West, and Canada. Its simple flow is **load, review, download*
 
 Deploy `quarterly_reports/cloud_app.py` on Streamlit Community Cloud with Python
 3.12. Read the [reporting deployment guide](quarterly_reports/README.md) and
-configure the password and source IDs in Cloud Secrets.
+configure the source IDs in Cloud Secrets.
 
 The reporting folder has its own dependencies and tests. It does not install or
 run the subtitle models below.

@@ -74,6 +74,19 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertRegex(lines[0], r"^streamlit==[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertFalse(any((self.root / name).exists() for name in ("uv.lock", "Pipfile", "environment.yml", "environment.yaml", "pyproject.toml")), "Competing dependency managers would change Cloud dependency selection")
 
+    def test_cloud_configuration_requires_only_the_two_source_identifiers(self):
+        expected = {"SKY_REPORT_SHEET_ID", "SKY_REPORT_REFERENCE_ID"}
+        tree = ast.parse(self.files["streamlit_app.py"].read_text(encoding="utf-8"))
+        requested = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cloud_secret":
+                self.assertTrue(node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str), "Cloud settings must use explicit source identifiers")
+                requested.add(node.args[0].value)
+        self.assertEqual(requested, expected, "Opening the cloud workspace must require only its two source identifiers")
+        example = self.files[".streamlit/secrets.example.toml"].read_text(encoding="utf-8")
+        configured = set(re.findall(r"^([A-Z][A-Z0-9_]*)\s*=", example, re.M))
+        self.assertEqual(configured, expected, "The configuration example must contain only its two source identifiers")
+
     def test_public_text_excludes_private_source_records_and_source_ids(self):
         for name, path in self.files.items():
             if path.suffix in (".py", ".json", ".md", ".txt", ".toml"):

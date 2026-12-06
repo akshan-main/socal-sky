@@ -1,4 +1,4 @@
-"""Cloud boot tests use only explicitly controlled temporary fixture storage."""
+"""Anonymous cloud-session tests use controlled temporary fixture storage."""
 import gc
 import json
 import os
@@ -50,7 +50,7 @@ class CloudRuntimeTests(unittest.TestCase):
     def prepare(self, state=None, ids=None, **kwargs):
         return cloud_runtime.prepare_session(self.project, state if state is not None else self.state(), ADMIN_IDS if ids is None else ids, **kwargs)
 
-    def test_reruns_reuse_one_session_and_browsers_are_isolated(self):
+    def test_anonymous_browser_reruns_reuse_one_session_and_browsers_are_isolated(self):
         first_state, second_state = self.state(), self.state()
         first = self.prepare(first_state)
         repeated = self.prepare(first_state)
@@ -112,7 +112,7 @@ class CloudRuntimeTests(unittest.TestCase):
         self.assertTrue(second.workspace.exists())
         self.assertEqual((unrelated / "keep.txt").read_text(), "keep")
 
-    def test_signout_close_is_idempotent_and_garbage_collection_cleans_temp(self):
+    def test_session_reset_is_idempotent_and_garbage_collection_cleans_temp(self):
         state = self.state()
         session = self.prepare(state)
         path = session.workspace

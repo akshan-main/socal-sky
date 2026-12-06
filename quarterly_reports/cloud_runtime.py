@@ -1,8 +1,8 @@
 """Ephemeral, per-browser-session storage for the reporting cloud deployment.
 
-Importing this module performs no filesystem or network work. The UI must
-authenticate first, then pass administrator-controlled Google document IDs.
-Session histories and decisions are temporary, not durable cloud accounts.
+Importing this module performs no filesystem or network work. Anonymous browser
+sessions receive separate temporary workspaces. Google document IDs come from
+operator configuration; histories and decisions are not durable cloud storage.
 """
 from __future__ import annotations
 
@@ -213,18 +213,18 @@ def cleanup_expired_sessions(*, now=None):
 
 
 def close_session(session_state):
-    """Remove this browser's cloud workspace during sign-out/reset."""
+    """Remove this browser's temporary workspace during a session reset."""
     session = session_state.pop(SESSION_STATE_KEY, None)
     if isinstance(session, CloudSession):
         session.close()
 
 
 def prepare_session(project_dir, session_state, source_ids, *, idle_ttl_seconds=DEFAULT_IDLE_TTL_SECONDS):
-    """Return this authenticated browser session's private ephemeral workspace.
+    """Return this anonymous browser session's isolated ephemeral workspace.
 
-    ``source_ids`` must come from administrator secrets after the UI password
-    gate, never from visitor widgets or arbitrary URLs. Only fixed Google host
-    URLs are constructed in the private runtime configuration.
+    ``source_ids`` must come from operator-configured Streamlit secrets, never
+    from visitor widgets or arbitrary URLs. Only fixed Google host URLs are
+    constructed in the per-session runtime configuration.
     """
     source_ids = _source_config(source_ids)  # Validate before allocating anything.
     if isinstance(idle_ttl_seconds, bool) or not isinstance(idle_ttl_seconds, (int, float)) or not math.isfinite(idle_ttl_seconds) or not 1 <= idle_ttl_seconds <= MAX_IDLE_TTL_SECONDS:

@@ -22,7 +22,7 @@ from app_server import MAX_UPLOAD_BYTES, ReportApplication
 
 st.set_page_config(page_title="SKY Quarterly Reports", layout="wide", initial_sidebar_state="expanded")
 
-# Authenticate before constructing a service or displaying any source data.
+# Check the local launcher link before displaying source data in local mode.
 _CLOUD_ENTRY = bool(globals().get("_SKY_REPORT_CLOUD_ENTRY", False))
 _CLOUD_MODE = _CLOUD_ENTRY or os.environ.get("SKY_REPORT_MODE", "local").lower() == "cloud"
 _expected_token = os.environ.get("SKY_REPORT_TOKEN", "")
@@ -91,10 +91,6 @@ def cloud_secret(name: str) -> str:
         value = st.secrets.get(name, "")
     except (FileNotFoundError, KeyError):
         value = ""
-    # An explicit local-test switch is the only environment fallback. Hosted
-    # deployments read administrator-managed Streamlit secrets exclusively.
-    if not value and not _CLOUD_ENTRY and os.environ.get("SKY_REPORT_ALLOW_TEST_PASSWORD") == "1" and name == "SKY_REPORT_PASSWORD":
-        value = os.environ.get("SKY_REPORT_PASSWORD", "")
     return value if isinstance(value, str) and value.strip() and not value.upper().startswith("REPLACE_WITH_") else ""
 
 
@@ -107,46 +103,8 @@ def close_cloud_session() -> None:
         st.session_state.clear()
 
 
-def submit_cloud_password() -> None:
-    entered = st.session_state.get("_sky_cloud_password", "")
-    st.session_state["_sky_cloud_password"] = ""
-    expected = cloud_secret("SKY_REPORT_PASSWORD")
-    if expected and secrets.compare_digest(str(entered).encode("utf-8"), expected.encode("utf-8")):
-        st.session_state["_sky_cloud_authenticated"] = True
-        st.session_state["_sky_cloud_auth_fingerprint"] = hashlib.sha256(expected.encode("utf-8")).hexdigest()
-        st.session_state.pop("_sky_cloud_auth_error", None)
-    else:
-        st.session_state["_sky_cloud_authenticated"] = False
-        st.session_state.pop("_sky_cloud_auth_fingerprint", None)
-        st.session_state["_sky_cloud_auth_error"] = "That password was not recognized. Please check the shared password with your report coordinator."
-
-
-def require_cloud_access() -> None:
-    expected = cloud_secret("SKY_REPORT_PASSWORD")
-    fingerprint = hashlib.sha256(expected.encode("utf-8")).hexdigest() if expected else ""
-    saved = str(st.session_state.get("_sky_cloud_auth_fingerprint", ""))
-    authenticated = bool(expected and st.session_state.get("_sky_cloud_authenticated") and secrets.compare_digest(saved, fingerprint))
-    if authenticated:
-        return
-    if st.session_state.get("_sky_cloud_authenticated") or "_sky_reports_cloud_session_v1" in st.session_state:
-        close_cloud_session()
-    st.caption("SKY CENTER ACTIVITY REPORTING")
-    st.title("Welcome to SKY Reports")
-    st.write("Prepare quarterly center reports and download an editable PowerPoint.")
-    if not expected:
-        st.info("This reporting site is being prepared. Please contact the report coordinator for access.")
-        st.stop()
-    st.caption("Enter the shared workspace password from your report coordinator. Each browser session has its own temporary files.")
-    with st.form("cloud_sign_in", clear_on_submit=True, enter_to_submit=False):
-        st.text_input("Workspace password", type="password", key="_sky_cloud_password", autocomplete="current-password")
-        st.form_submit_button("Open reporting workspace", type="primary", on_click=submit_cloud_password)
-    if st.session_state.get("_sky_cloud_auth_error"):
-        st.error(st.session_state["_sky_cloud_auth_error"])
-    st.stop()
-
-
 def reset_cloud_report_view() -> None:
-    keep = {"_sky_cloud_authenticated", "_sky_cloud_auth_fingerprint", "_sky_cloud_password", "_sky_reports_cloud_session_v1"}
+    keep = {"_sky_reports_cloud_session_v1"}
     for key in list(st.session_state):
         if key not in keep:
             del st.session_state[key]
@@ -559,7 +517,6 @@ def main() -> None:
     bundled_project = Path(__file__).resolve().parent
     project = bundled_project if globals().get("_SKY_REPORT_CLOUD_ENTRY") else Path(os.environ.get("SKY_REPORT_PROJECT", str(bundled_project))).absolute()
     if _CLOUD_MODE:
-        require_cloud_access()
         source_ids = {"sheet_id": cloud_secret("SKY_REPORT_SHEET_ID").strip(), "reference_presentation_id": cloud_secret("SKY_REPORT_REFERENCE_ID").strip()}
         if not all(source_ids.values()):
             close_cloud_session()
@@ -629,14 +586,14 @@ def main() -> None:
                 st.text(str(app.workspace))
                 st.caption("Keep the connected working drive available while using this workspace.")
         if _CLOUD_MODE:
-            st.button("Sign out", key="cloud_sign_out", on_click=close_cloud_session)
+            st.button("Start a new session", key="cloud_new_session", on_click=close_cloud_session)
         st.divider()
         st.caption("Foundation, Initiations and Introspection 1, 2 and 3 are included. Other topics are excluded.")
     st.caption("CENTER ACTIVITY REPORTING")
     st.title("Quarterly reports")
     st.write("Load your activity data, check the attendance, and download a PowerPoint.")
     if _CLOUD_MODE:
-        st.caption("Private temporary session. Your uploads and confirmations are not shared with other sessions. Download needed reports before leaving.")
+        st.caption("Temporary browser session. Your uploads and confirmations are not shared with other sessions. Download needed reports before leaving.")
     st.caption(f"{period_label(year, quarter)} · {period_range(year, quarter)}")
     current = today()
     current_quarter = (current.month - 1) // 3 + 1

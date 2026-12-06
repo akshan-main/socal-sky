@@ -21,15 +21,14 @@ Use these settings:
 | Main file path | `quarterly_reports/cloud_app.py` |
 | Python | `3.12` |
 
-In **Advanced settings > Secrets**, enter the three settings from
+In **Advanced settings > Secrets**, enter the two settings from
 [the secrets example](.streamlit/secrets.example.toml), replacing the placeholders.
 The sheet ID is the part between `/d/` and `/edit` in the activity-sheet URL.
-The reference ID is the corresponding part of the presentation URL. Use a
-strong shared workspace password and give it privately to report coordinators.
-The app stays closed until a password and valid source IDs are configured.
+The reference ID is the corresponding part of the presentation URL. Configure
+both source IDs to connect the reporting workspace to those documents.
 
-Select **Deploy**. Open the app URL, enter the workspace password, then refresh
-the sheet or upload its original export to prepare a report. The hosted app
+Select **Deploy**. Open the app URL, then refresh the sheet or upload its
+original export to prepare a report. The hosted app
 requires no local Python installation.
 
 Google documents must permit downloading from the server. If refresh cannot
@@ -53,11 +52,11 @@ and [dependency selection](https://docs.streamlit.io/deploy/streamlit-community-
 
 Each browser session gets its own workspace, source copies, confirmations,
 history, and prepared files. They are not shared with another browser session.
-Signing out, an expired session, or a server restart can remove them. Download
+Starting a new session, an expired session, or a server restart can remove them. Download
 reports and supporting files before leaving. This edition does not promise
 persistent team-wide storage or a shared approval history.
 
-Google IDs and passwords are configured through Cloud Secrets. Real source
+Linked source IDs are configured through Cloud Secrets. Real source
 workbooks, source responses, generated reports, email metadata, local drive
 paths, and credentials are excluded from this application directory. The
 PowerPoint asset contains the approved editable formatting with example data
@@ -84,4 +83,4 @@ python -B -m unittest discover -s tests
 
 The GitHub workflow uses Python 3.12 and this reporting-only command. It checks
 source normalization, review decisions, immutable exports, editable PowerPoint
-generation, authentication, and cloud session isolation.
+generation, direct access, and cloud session isolation.
