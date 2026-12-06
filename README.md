@@ -1,5 +1,18 @@
-# SOCAL SKY Subtitle Pipeline
+# SOCAL SKY projects
 
+## Quarterly reporting website
+
+The reporting app turns center activity submissions into editable PowerPoint
+reports for East, West, and Canada. Its simple flow is **load, review, download**.
+
+Deploy `quarterly_reports/cloud_app.py` on Streamlit Community Cloud with Python
+3.12. Read the [reporting deployment guide](quarterly_reports/README.md) and
+configure the password and source IDs in Cloud Secrets.
+
+The reporting folder has its own dependencies and tests. It does not install or
+run the subtitle models below.
+
+## Subtitle pipeline
 Translated timestamped subtitle generation for authorized SOCAL SKY video content.
 
 See [PHASE1.md](PHASE1.md) for the full design spec.
