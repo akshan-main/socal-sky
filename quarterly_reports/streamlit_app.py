@@ -749,8 +749,10 @@ def display_historical_analytics(app: ReportApplication, audit: dict | None, yea
             st.info("No centers have comparable counts in both quarters.")
         else:
             st.info("No lower attendance was identified among these comparable centers.")
-        for note in declines.get("notes", []):
-            st.caption(str(note))
+        if declines.get("notes"):
+            with st.expander("How participation changes are identified"):
+                for note in dict.fromkeys(str(value) for value in declines["notes"]):
+                    st.caption(note)
     with submissions_tab:
         expected_center_controls(payload, year, quarter)
         followup = summary.get("submission_followup", {})
@@ -765,8 +767,10 @@ def display_historical_analytics(app: ReportApplication, audit: dict | None, yea
             st.dataframe(followup["rows"], hide_index=True, width="stretch")
         else:
             st.info("No submission follow-up rows are available for the selected source and expected list.")
-        for note in followup.get("notes", []):
-            st.caption(str(note))
+        if followup.get("notes"):
+            with st.expander("Submission coverage details"):
+                for note in dict.fromkeys(str(value) for value in followup["notes"]):
+                    st.caption(note)
 
 
 def display_history(app: ReportApplication) -> None:

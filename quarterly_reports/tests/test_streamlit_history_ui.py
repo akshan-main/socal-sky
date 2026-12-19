@@ -126,7 +126,7 @@ class HistoricalViewsUITests(unittest.TestCase):
             self.assertEqual(summary["declines"]["rows"][0]["Change"], -10)
             self.assertEqual(summary["submission_followup"]["basis"], "historical_observation")
             self.assertTrue(any(row["Center"] == "Previously Seen" for row in summary["submission_followup"]["rows"]))
-            chart = self.app.get("vega_lite_chart")
+            chart = self.app.get("arrow_vega_lite_chart") or self.app.get("vega_lite_chart")
             self.assertEqual(len(chart), 1)
             spec = json.loads(chart[0].proto.spec)
             self.assertIn("gaps", spec["description"])
