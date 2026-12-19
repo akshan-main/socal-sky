@@ -6,8 +6,9 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from engine import ACTIVITIES, aggregate_file, inspect_file, quarter_bounds
+from engine import ACTIVITIES, aggregate_file, inspect_file, load_file, quarter_bounds
 
 
 MAPPING = {
@@ -51,6 +52,22 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(report["totals"], {"participants": 50, "sessions": 5, "source_rows": 2})
         self.assertEqual(report["counts"]["excluded"], 2)
         self.assertEqual(quarter_bounds(2026, 4)[1].isoformat(), "2027-01-01")
+
+    def test_loaded_snapshot_reuses_one_parse_without_changing_source_metadata(self):
+        path = self.csv_source([
+            ["2026-04-01", "East", "A", "Foundation", 7, 1],
+            ["2026-07-01", "East", "A", "Foundation", 9, 1],
+        ])
+        loaded = load_file(path, MAPPING)
+        original_metadata = dict(loaded[0])
+        with patch("engine._load", side_effect=AssertionError("source was read again")):
+            prior = aggregate_file(path, MAPPING, 2026, 2, loaded=loaded)
+            selected = aggregate_file(path, MAPPING, 2026, 3, loaded=loaded)
+        self.assertEqual(prior["totals"]["participants"], 7)
+        self.assertEqual(selected["totals"]["participants"], 9)
+        self.assertEqual(loaded[0], original_metadata)
+        self.assertNotIn("sheet_name", loaded[0])
+        self.assertIsNot(prior["source"], selected["source"])
 
     def test_all_requested_activities_and_conservation(self):
         rows = [["2026-07-10", ("East", "West", "Canada")[index % 3], f"Center {index % 2}", activity, index, 1] for index, activity in enumerate(ACTIVITIES)]

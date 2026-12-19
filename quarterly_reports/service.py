@@ -26,6 +26,7 @@ import engine
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 HISTORY_LIMIT = 100
 SNAPSHOT_LIMIT = 10
+MAX_HISTORY_QUARTERS = 8
 
 
 class ServiceError(ValueError):
@@ -251,8 +252,11 @@ class WorkspaceService:
     def _context(self):
         self._check_storage()
         path = self._source_path()
+        version = self._source_version(path)
         mapping = self._mapping_for(path)
-        metadata, tables = engine._load(path, mapping)
+        metadata, tables = engine.load_file(path, mapping)
+        if self._source_version(path) != version:
+            raise ServiceError("The source changed while it was being read. Generate the report again.")
         names = [table for table in tables if table["name"] == mapping.get("sheet_name")]
         if mapping.get("sheet_name") is None and len(tables) == 1:
             names = tables
@@ -270,7 +274,20 @@ class WorkspaceService:
             if len(matches) != 1:
                 raise ServiceError(f"Source header for {field} must match the configured column exactly once.")
             indices[field] = matches[0]
-        return {"path": path, "mapping": mapping, "metadata": metadata, "table": table, "headers": headers, "indices": indices, "header_row": header_number}
+        return {"path": path, "mapping": mapping, "metadata": metadata, "tables": tables, "table": table, "headers": headers, "indices": indices, "header_row": header_number, "source_version": version}
+
+    @staticmethod
+    def _source_version(path):
+        _no_symlinks(path)
+        info = Path(path).stat()
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _assert_context_current(self, context, *, verify_bytes=False):
+        self._check_storage()
+        if self._source_path() != context["path"] or self._source_version(context["path"]) != context["source_version"]:
+            raise ServiceError("The source changed while analysis was running. Generate the report again.")
+        if verify_bytes and hashlib.sha256(context["path"].read_bytes()).hexdigest() != context["metadata"]["sha256"]:
+            raise ServiceError("The source changed while analysis was running. Generate the report again.")
 
     @staticmethod
     def _cell(row, index, *, raw=False):
@@ -515,12 +532,13 @@ class WorkspaceService:
             retention = self._prune_snapshots()
             return {"status": "imported", "source_mode": "local_upload", "filename": filename, "path": str(destination), "sha256": hashlib.sha256(data).hexdigest(), "inventory": engine.inspect_file(destination), "snapshot_cache": retention}
 
-    def _compute(self, year, quarter):
+    def _compute(self, year, quarter, *, context=None, active_decisions=None, source_periods=None, source_mode=None):
         start, end = engine.quarter_bounds(year, quarter)
-        context = self._context()
+        shared_context = context is not None
+        context = context if context is not None else self._context()
         mapping = copy.deepcopy(context["mapping"])
         rows = {row["row_number"]: row for row in context["table"]["rows"]}
-        active = self._active_decisions(self._decisions())
+        active = active_decisions if active_decisions is not None else self._active_decisions(self._decisions())
         decisions, stale = [], []
         for decision in active:
             if (decision["year"], decision["quarter"]) != (year, quarter):
@@ -533,11 +551,11 @@ class WorkspaceService:
                 continue
             mapping.setdefault("count_overrides", []).append({"source_sha256": context["metadata"]["sha256"], "sheet": context["table"]["name"], "row_number": current["row_number"], "original_participants": current["raw_count"], "participants": decision["participants"], "reason": decision["reason"]})
             decisions.append({**decision, "status": "applied", "current_source_sha256": context["metadata"]["sha256"]})
-        analysis = engine.aggregate_file(context["path"], mapping, year, quarter)
+        analysis = engine.aggregate_file(context["path"], mapping, year, quarter, loaded=(context["metadata"], context["tables"]))
         analyzed_fingerprint = analysis.get("source", {}).get("sha256")
         if analyzed_fingerprint and analyzed_fingerprint != context["metadata"]["sha256"]:
             raise ServiceError("The source changed while analysis was running. Analyze again before making decisions or exporting.")
-        analysis.update({"source_mode": self._state().get("source_mode", "google"), "source_periods": self._periods(context), "decisions": decisions, "stale_decisions": stale, "issues": [], "review_items": [], "review": False})
+        analysis.update({"source_mode": source_mode if source_mode is not None else self._state().get("source_mode", "google"), "source_periods": source_periods if source_periods is not None else self._periods(context), "decisions": decisions, "stale_decisions": stale, "issues": [], "review_items": [], "review": False})
         zones = engine._alias_map(mapping.get("zone_map"), engine.ZONES, "zone_map")
         activities = engine._alias_map(mapping.get("activity_map"), engine.ACTIVITIES, "activity_map")
         for rejected in analysis.get("rejected_rows", []):
@@ -576,9 +594,11 @@ class WorkspaceService:
             analysis["incomplete_current_quarter"] = True
         else:
             analysis["incomplete_current_quarter"] = False
-        if today < start:
+        analysis["future_quarter"] = today < start
+        if analysis["future_quarter"]:
             analysis["warnings"].append("The selected quarter has not started yet; any submitted future events remain source submissions, not confirmed completed activity.")
         analysis["generated_at"] = _now()
+        self._assert_context_current(context, verify_bytes=not shared_context)
         return analysis, context
 
     def _persist_analysis(self, analysis):
@@ -596,6 +616,151 @@ class WorkspaceService:
         with self._lock:
             analysis, _ = self._compute(year, quarter)
             return self._persist_analysis(analysis)
+
+    @staticmethod
+    def _compact_history_audit(audit):
+        """Keep analytics evidence without repeating the source workbook cells."""
+        def source(value):
+            return {key: value[key] for key in ("sheet", "row_number") if key in value}
+        def compact_rows(rows):
+            result = []
+            for row in rows:
+                item = {key: row[key] for key in ("date", "center", "zone", "activity", "participants", "sessions") if key in row}
+                if isinstance(row.get("source"), dict):
+                    item["source"] = source(row["source"])
+                linked = row.get("source_rows")
+                if isinstance(linked, list):
+                    item["source_rows"] = [source(value) for value in linked if isinstance(value, dict)]
+                elif isinstance(linked, int):
+                    item["source_rows"] = linked
+                result.append(item)
+            return result
+        omitted = ("excluded_rows", "ignored_rows", "rejected_rows", "source_periods", "decisions", "applied_count_overrides")
+        result = {key: value for key, value in audit.items() if key not in omitted}
+        for name in ("included_rows", "center_rows", "zone_totals", "provisional_center_rows", "provisional_zone_totals"):
+            if name in result:
+                result[name] = compact_rows(result[name])
+        result["duplicates"] = [{**{key: row[key] for key in ("date", "zone", "center", "activity", "participants", "sessions", "policy") if key in row}, "source_rows": [source(value) for value in row.get("source_rows", []) if isinstance(value, dict)]} for row in audit.get("duplicates", [])]
+        result["source"] = {"sha256": audit.get("source", {}).get("sha256")}
+        for name in ("issues", "review_items", "stale_decisions", "blockers"):
+            records = []
+            for row in audit.get(name, []):
+                item = {key: row[key] for key in ("code", "source_row", "sheet", "semantic_id", "center", "zone", "activity", "can_confirm_count", "decision_id") if key in row}
+                if isinstance(row.get("source"), dict):
+                    item["source"] = source(row["source"])
+                if row.get("message"):
+                    item["message"] = str(row["message"])[:200]
+                records.append(item)
+            result[name] = records
+        result["warnings"] = [str(value)[:200] for value in audit.get("warnings", [])[:8]]
+        result.update({"history_compact": True, "omitted_source_details": list(omitted) + ["raw_values", "interpreted_values", "formulas", "raw_count", "correction_identity"]})
+        return result
+
+    def analyze_history(self, year, quarter, *, quarters=8):
+        """Analyze the selected source snapshot without refreshing or saving state.
+
+        The range ends at the selected calendar quarter, includes gaps, and is
+        limited to eight quarters. Submission coverage includes every dated
+        reporting row, including activities outside the approved report scope.
+        Observed centers are evidence of submissions, not an authoritative roster.
+        """
+        with self._lock:
+            engine.quarter_bounds(year, quarter)
+            if isinstance(quarters, bool) or not isinstance(quarters, int) or not 1 <= quarters <= MAX_HISTORY_QUARTERS:
+                raise ServiceError(f"Choose between 1 and {MAX_HISTORY_QUARTERS} history quarters.")
+            end_index = year * 4 + quarter - 1
+            bounds = [divmod(index, 4) for index in range(end_index - quarters + 1, end_index + 1)]
+            bounds = [(item_year, item_quarter + 1) for item_year, item_quarter in bounds]
+            for item_year, item_quarter in bounds:
+                engine.quarter_bounds(item_year, item_quarter)
+            context = self._context()
+            state = self._state()
+            decisions = self._decisions()
+            source_mode = state.get("source_mode", "google")
+            source_identity = _json_hash({"sha256": context["metadata"]["sha256"], "path": str(context["path"]), "mapping": context["mapping"], "source_mode": source_mode})
+            decision_fingerprint = _json_hash(decisions)
+            try:
+                client_day = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+            except ZoneInfoNotFoundError:
+                client_day = datetime.now().astimezone().date().isoformat()
+            cache_key = _json_hash({"source": source_identity, "decisions": decision_fingerprint, "bounds": bounds, "client_day": client_day})
+            source_periods = self._periods(context)
+            coverage, roster, unassigned = self._history_coverage(context, bounds)
+            active = self._active_decisions(decisions)
+            periods = []
+            for item_year, item_quarter in bounds:
+                audit, _ = self._compute(item_year, item_quarter, context=context, active_decisions=active, source_periods=source_periods, source_mode=source_mode)
+                periods.append(self._compact_history_audit(audit))
+            self._assert_context_current(context, verify_bytes=True)
+            # A different ledger would otherwise mix counts from two review
+            # snapshots. Individual decisions are never changed by history.
+            if self._state().get("source_mode", "google") != source_mode or _json_hash(self._decisions()) != decision_fingerprint or _json_hash(self._mapping_for(context["path"])) != _json_hash(context["mapping"]):
+                raise ServiceError("The reporting settings or count confirmations changed during history analysis. Generate the history again.")
+            payload = {
+                "schema": 1, "status": "analyzed", "source": copy.deepcopy(context["metadata"]),
+                "as_of_date": client_day,
+                "source_mode": source_mode, "source_identity": source_identity,
+                "decision_fingerprint": decision_fingerprint, "cache_key": cache_key,
+                "period_range": {"start": {"year": bounds[0][0], "quarter": bounds[0][1]}, "end": {"year": year, "quarter": quarter}, "quarters": quarters},
+                "periods": periods, "coverage": coverage, "source_periods": source_periods,
+                "unassigned_source_rows": unassigned,
+                "roster_evidence": {"kind": "observed_submissions", "authoritative": False, "scope": "requested_period_range", "centers": roster},
+                "coverage_note": "Submission coverage includes any activity in the selected source. No submissions is different from submitted activities outside the approved programs. Observed centers are follow-up leads, not a complete expected-center roster; zero does not establish no organizational activity.",
+            }
+            # The interface retains this compact result until its source or
+            # confirmations change. Do not duplicate it in a service cache.
+            return payload
+
+    def _history_coverage(self, context, bounds):
+        requested = set(bounds)
+        coverage = {key: {"year": key[0], "quarter": key[1], "submission_rows": 0, "approved_activity_rows": 0, "has_submissions": False, "has_approved_activity": False, "centers": [], "unidentified_center_rows": 0, "unmapped_zone_rows": 0} for key in bounds}
+        centers, roster, unassigned = {}, {}, []
+        activities = engine._alias_map(context["mapping"].get("activity_map"), engine.ACTIVITIES, "activity_map")
+        zones = engine._alias_map(context["mapping"].get("zone_map"), engine.ZONES, "zone_map")
+        for row in context["table"]["rows"]:
+            if row["row_number"] <= context["header_row"] or not any(engine._present(self._cell(row, index)) for index in context["indices"].values()):
+                continue
+            raw_zone = self._cell(row, context["indices"]["zone"])
+            zone = zones.get(engine._key(raw_zone))
+            raw_center = self._cell(row, context["indices"]["center"])
+            center = str(raw_center).strip() if engine._present(raw_center) else None
+            raw_activity = self._cell(row, context["indices"]["activity"])
+            approved = activities.get(engine._key(raw_activity)) is not None
+            try:
+                event_date = engine._parse_date(self._cell(row, context["indices"]["date"]), context["mapping"])
+            except engine.SourceError as exc:
+                unassigned.append({"source_row": row["row_number"], "sheet": context["table"]["name"], "center": center, "zone": zone, "raw_zone": raw_zone, "activity": raw_activity, "reason": str(exc)})
+                continue
+            period = (event_date.year, (event_date.month - 1) // 3 + 1)
+            if period not in requested:
+                continue
+            record = coverage[period]
+            record["submission_rows"] += 1
+            record["approved_activity_rows"] += int(approved)
+            record["unmapped_zone_rows"] += int(zone is None)
+            record["unidentified_center_rows"] += int(center is None)
+            if center is not None:
+                key = (period, zone, str(raw_zone) if zone is None else "", center)
+                entry = centers.setdefault(key, {"zone": zone, "raw_zone": raw_zone, "center": center, "submission_rows": 0, "approved_activity_rows": 0})
+                entry["submission_rows"] += 1
+                entry["approved_activity_rows"] += int(approved)
+                observed = roster.setdefault(key[1:], {"zone": zone, "raw_zone": raw_zone, "center": center, "submission_rows": 0, "approved_activity_rows": 0, "periods": []})
+                observed["submission_rows"] += 1
+                observed["approved_activity_rows"] += int(approved)
+                label = {"year": period[0], "quarter": period[1]}
+                if label not in observed["periods"]:
+                    observed["periods"].append(label)
+        for key, entry in centers.items():
+            coverage[key[0]]["centers"].append(entry)
+        for record in coverage.values():
+            record["has_submissions"] = record["submission_rows"] > 0
+            record["has_approved_activity"] = record["approved_activity_rows"] > 0
+            record["submission_status"] = "approved_activity_submitted" if record["has_approved_activity"] else "submitted_no_approved_activity" if record["has_submissions"] else "no_submissions"
+            record["coverage_uncertain"] = bool(unassigned or record["unidentified_center_rows"] or record["unmapped_zone_rows"])
+            record["centers"].sort(key=lambda item: (item["zone"] or "", item["center"], str(item["raw_zone"])))
+        for observed in roster.values():
+            observed["periods"].sort(key=lambda item: (item["year"], item["quarter"]))
+        return [coverage[key] for key in bounds], sorted(roster.values(), key=lambda item: (item["zone"] or "", item["center"], str(item["raw_zone"]))), unassigned
 
     def get_analysis(self, year, quarter):
         # Recompute cheaply so a changed source or stale correction cannot be

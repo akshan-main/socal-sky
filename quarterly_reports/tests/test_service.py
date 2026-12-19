@@ -269,6 +269,118 @@ class ServiceTests(unittest.TestCase):
                 self.application.analyze(2026, 3)
         self.assertFalse((self.workspace / "service/analyses/2026-Q3.json").exists())
 
+    def test_history_parses_one_snapshot_includes_gaps_and_all_program_submission_evidence(self):
+        self.install([
+            ["2025-10-01", "Canada", "Earlier center", "Foundation", 0, 1, ""],
+            ["2026-01-01", "West zone", "Other-program center", "Outside report scope", 5, 1, ""],
+            *self.pending_rows(),
+        ])
+        with patch.object(service.engine, "_load", wraps=service.engine._load) as load:
+            with patch.object(self.application, "_download", side_effect=AssertionError("History must not refresh Google")):
+                history = self.application.analyze_history(2026, 4)
+        self.assertEqual(load.call_count, 1, "Eight quarters must reuse one parsed source snapshot")
+        self.assertEqual(len(history["periods"]), 8)
+        self.assertEqual(history["period_range"]["start"], {"year": 2025, "quarter": 1})
+        coverage = {(item["year"], item["quarter"]): item for item in history["coverage"]}
+        self.assertEqual(coverage[(2026, 1)]["submission_status"], "submitted_no_approved_activity")
+        self.assertEqual(coverage[(2026, 1)]["submission_rows"], 1)
+        self.assertEqual(coverage[(2026, 1)]["approved_activity_rows"], 0)
+        self.assertEqual(coverage[(2026, 2)]["submission_status"], "no_submissions")
+        self.assertEqual(coverage[(2026, 3)]["approved_activity_rows"], 2, "An unresolved approved-program count is still a submission")
+        selected = history["periods"][-2]
+        self.assertEqual(selected["provisional_totals"]["participants"], 10)
+        self.assertTrue(selected["review"])
+        self.assertTrue(selected["history_compact"])
+        self.assertNotIn("excluded_rows", selected)
+        self.assertNotIn("source_periods", selected)
+        self.assertNotIn("raw_values", selected["included_rows"][0])
+        self.assertEqual(set(selected["included_rows"][0]["source"]), {"sheet", "row_number"})
+        self.assertNotIn("raw_count", selected["review_items"][0])
+        self.assertFalse(history["roster_evidence"]["authoritative"])
+        self.assertIn("Other-program center", {item["center"] for item in history["roster_evidence"]["centers"]})
+        self.assertFalse(self.application.service_dir.exists(), "History must not save analyses, work history or a selected period")
+
+    def test_history_preserves_selected_quarter_state_and_source_bytes(self):
+        original = self.install(self.pending_rows())
+        self.application.analyze(2026, 3)
+        files = {path: path.read_bytes() for path in self.application.service_dir.rglob("*.json") if not path.name.startswith("._")}
+        self.application.analyze_history(2026, 4)
+        self.assertEqual({path: path.read_bytes() for path in self.application.service_dir.rglob("*.json") if not path.name.startswith("._")}, files)
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(self.application._state()["latest_analysis"]["quarter"], 3)
+
+    def test_history_fingerprints_revalidate_source_and_period_specific_decisions(self):
+        self.install(self.pending_rows())
+        with patch.object(service.engine, "aggregate_file", wraps=service.engine.aggregate_file) as aggregate:
+            first = self.application.analyze_history(2026, 4)
+            first["periods"][-2]["provisional_totals"]["participants"] = 999
+            second = self.application.analyze_history(2026, 4)
+            self.assertEqual(aggregate.call_count, 16)
+            self.assertEqual(second["periods"][-2]["provisional_totals"]["participants"], 10, "A changed consumer result must not become the next source snapshot")
+            self.assertEqual(first["cache_key"], second["cache_key"], "The UI can reuse results for an unchanged source and decision snapshot")
+            self.confirm()
+            before = aggregate.call_count
+            corrected = self.application.analyze_history(2026, 4)
+            self.assertEqual(aggregate.call_count, before + 8)
+        self.assertNotEqual(second["decision_fingerprint"], corrected["decision_fingerprint"])
+        self.assertEqual(second["source_identity"], corrected["source_identity"])
+        q3, q4 = corrected["periods"][-2:]
+        self.assertEqual(q3["totals"]["participants"], 13)
+        self.assertNotIn("decisions", q3, "History does not repeat the full decision ledger")
+        self.assertEqual(q4["provisional_totals"]["participants"], 0)
+        changed = self.pending_rows()
+        changed[0][-1] = "Changed source evidence"
+        self.install(changed)
+        stale = self.application.analyze_history(2026, 4)
+        self.assertNotEqual(stale["source_identity"], corrected["source_identity"])
+        self.assertEqual(stale["periods"][-2]["workflow_status"], "blocked")
+        self.assertEqual(len(stale["periods"][-2]["stale_decisions"]), 1)
+
+    def test_history_source_change_is_rejected_even_when_filesystem_timestamps_are_coarse(self):
+        self.install([["2026-08-01", "Canada", "C", "Foundation", 2, 1, ""]])
+        aggregate = service.engine.aggregate_file
+        calls = []
+        def replace_during_analysis(*args, **kwargs):
+            calls.append(True)
+            if len(calls) == 2:
+                self.install([["2026-08-01", "Canada", "C", "Foundation", 7, 1, ""]])
+            return aggregate(*args, **kwargs)
+        with patch.object(self.application, "_source_version", return_value=(1, 2, 3, 4, 5)):
+            with patch.object(service.engine, "aggregate_file", side_effect=replace_during_analysis):
+                with self.assertRaisesRegex(service.ServiceError, "changed while"):
+                    self.application.analyze_history(2026, 4)
+        self.assertFalse(self.application.service_dir.exists())
+
+    def test_history_coverage_retains_unknown_and_undated_submissions_without_claiming_absence(self):
+        self.install([
+            ["2026-08-01", "Unverified zone", "Unmapped center", "Outside report scope", 2, 1, ""],
+            ["2026-08-01", "Canada", "", "Foundation", 2, 1, ""],
+            ["", "Canada", "Undated center", "Outside report scope", 2, 1, ""],
+        ])
+        history = self.application.analyze_history(2026, 3, quarters=2)
+        selected = history["coverage"][-1]
+        self.assertEqual(selected["submission_rows"], 2)
+        self.assertEqual(selected["unmapped_zone_rows"], 1)
+        self.assertEqual(selected["unidentified_center_rows"], 1)
+        self.assertTrue(all(item["coverage_uncertain"] for item in history["coverage"]))
+        self.assertEqual(len(history["unassigned_source_rows"]), 1)
+        observed = next(item for item in selected["centers"] if item["center"] == "Unmapped center")
+        self.assertIsNone(observed["zone"])
+        self.assertEqual(observed["raw_zone"], "Unverified zone")
+
+    def test_history_bounds_and_mapping_changes_are_validated(self):
+        self.install(self.pending_rows())
+        for quarters in (0, 9, True, "8"):
+            with self.subTest(quarters=quarters):
+                with self.assertRaises(service.ServiceError):
+                    self.application.analyze_history(2026, 3, quarters=quarters)
+        first = self.application.analyze_history(2026, 3, quarters=1)
+        self.mapping["date_format"] = "%Y-%m-%d"
+        (self.project / "mapping.json").write_text(json.dumps(self.mapping))
+        second = self.application.analyze_history(2026, 3, quarters=1)
+        self.assertNotEqual(first["cache_key"], second["cache_key"])
+        self.assertEqual(second["periods"][0]["provisional_totals"]["participants"], 10)
+
     def test_multi_quarter_distribution_and_current_quarter_warning(self):
         self.install([["2026-01-01", "Canada", "C", "Foundation", 1, 1, ""], ["2026-08-01", "Canada", "C", "Foundation", 2, 1, ""], ["2026-11-01", "Canada", "C", "Foundation", 3, 1, ""]])
         class Clock(datetime):

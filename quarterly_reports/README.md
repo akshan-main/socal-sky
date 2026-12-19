@@ -10,6 +10,20 @@ breakdowns, source coverage, and entries that need review. Other topics are
 excluded. Written highlights summarize the selected source entries and their
 review status.
 
+After generating a quarter, open the historical views to explore up to eight
+quarters from the same activity sheet. The trend shows reported attendance
+alongside coverage. The center comparison shows attendance and activity entries
+side by side. Changes use consecutive quarters with comparable records. A
+decrease describes attendance reported by that center during those periods.
+
+For a submission check, enter the centers expected to report for the selected
+quarter. A dated activity entered for the center counts as a submission even
+when its program falls outside the attendance report. Without an expected list,
+earlier submissions can identify centers to follow up with. Historical views
+appear in the website. The editable PowerPoint covers the selected quarter.
+All figures are calculated in Python from the spreadsheet using the reporting
+rules. The reporting app runs with Streamlit and requires no model or AI account.
+
 Counts represent submitted attendance instances, not unique people. An unclear
 count stays pending until someone confirms it with a reason. Current-quarter
 PowerPoint and CSV exports are explicitly marked partial. The original Google

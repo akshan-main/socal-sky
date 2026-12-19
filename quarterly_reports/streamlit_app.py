@@ -163,6 +163,7 @@ def invalidate_analysis(*, clear_count_inputs: bool = True) -> None:
     st.session_state.pop("report_source_basis", None)
     st.session_state.pop("powerpoint_stage_error", None)
     st.session_state["prepared_downloads"] = {}
+    clear_historical_views()
     if clear_count_inputs:
         for key in list(st.session_state):
             if key.startswith(("count_value_", "count_reason_")):
@@ -192,6 +193,33 @@ def remember_analysis(app: ReportApplication, audit: dict) -> None:
     st.session_state["analysis_signature"] = source_signature(status)
     st.session_state["prepared_downloads"] = {}
     st.session_state.pop("powerpoint_stage_error", None)
+    clear_historical_views()
+
+
+def clear_historical_views() -> None:
+    for key in ("historical_data", "historical_signature", "historical_period", "historical_day", "historical_summary", "historical_error"):
+        st.session_state.pop(key, None)
+
+
+def load_historical_views(app: ReportApplication, year: int, quarter: int) -> None:
+    """Read eight quarters from the active source only on an explicit action."""
+    clear_historical_views()
+    with app.lock:
+        before = app.status()
+        signature = source_signature(before)
+        if st.session_state.get("analysis_signature") != signature:
+            invalidate_analysis()
+            flash("The selected source changed. Generate the quarterly report again before opening historical views.", "warning")
+            st.rerun()
+        payload = app.service.analyze_history(year, quarter, quarters=8)
+        after = app.status()
+        if source_signature(after) != signature:
+            raise ValueError("The source or a count confirmation changed while history was being read. Generate the report again, then reload historical views.")
+    st.session_state["historical_data"] = payload
+    st.session_state["historical_signature"] = signature
+    st.session_state["historical_period"] = (year, quarter)
+    st.session_state["historical_day"] = today().isoformat()
+    st.session_state["workspace_status"] = after
 
 
 def generate_quarterly_report(app: ReportApplication, year: int, quarter: int) -> bool:
@@ -528,6 +556,219 @@ def display_downloads(app: ReportApplication, audit: dict | None, year: int, qua
         st.caption("Downloads use your browser’s usual download location. A saved copy also remains in the reporting workspace.")
 
 
+def historical_center_choices(payload: dict) -> list[tuple[str, str]]:
+    observed = {}
+    for coverage in payload.get("coverage", []):
+        for item in coverage.get("centers", []):
+            zone, center = str(item.get("zone") or ""), str(item.get("center") or "").strip()
+            if zone and center:
+                observed.setdefault((zone_name(zone), " ".join(center.casefold().split())), (zone, center))
+    return sorted(observed.values(), key=lambda item: (item[0], item[1].casefold()))
+
+
+def expected_center_suggestion(choices: list[tuple[str, str]]) -> None:
+    selected = st.session_state.get("historical_roster_suggestion", 0)
+    if isinstance(selected, int) and 0 < selected <= len(choices):
+        zone, center = choices[selected - 1]
+        canonical = {"east": "East", "west": "West", "canada": "Canada"}.get(zone_name(zone))
+        if canonical:
+            st.session_state["historical_expected_zone"] = canonical
+        st.session_state["historical_expected_name"] = center
+
+
+def expected_center_roster(payload: dict, year: int, quarter: int) -> list[dict]:
+    source = payload.get("source") or {}
+    context = (source.get("sha256"), str(source.get("path") or ""), year, quarter)
+    if st.session_state.get("historical_roster_context") != context:
+        st.session_state["historical_roster_context"] = context
+        st.session_state["historical_expected_centers"] = []
+        for key in ("historical_expected_zone", "historical_expected_name", "historical_roster_suggestion", "historical_roster_remove"):
+            st.session_state.pop(key, None)
+    return list(st.session_state.get("historical_expected_centers", []))
+
+
+def expected_center_controls(payload: dict, year: int, quarter: int) -> None:
+    roster = expected_center_roster(payload, year, quarter)
+    with st.expander("Set the centers expected to submit this quarter (optional)"):
+        st.caption(f"List centers expected to submit for {period_label(year, quarter)}, including new centers. This browser-only list does not edit the activity sheet.")
+        choices = historical_center_choices(payload)
+        if choices:
+            st.selectbox("Start with a previously seen center", options=list(range(len(choices) + 1)), format_func=lambda value: "Enter a center below" if value == 0 else f"{choices[value - 1][1]} · {choices[value - 1][0]}", key="historical_roster_suggestion", on_change=expected_center_suggestion, args=(choices,))
+        with st.form("historical_expected_form", enter_to_submit=False):
+            left, right = st.columns([1, 2])
+            zone = left.selectbox("Expected center zone", ["East", "West", "Canada"], key="historical_expected_zone")
+            name = right.text_input("Expected center name", max_chars=200, key="historical_expected_name", placeholder="Enter the center’s name")
+            if st.form_submit_button("Add expected center"):
+                name = " ".join(name.split())
+                if not name:
+                    st.error("Enter the name of a center expected to submit this quarter.")
+                elif any(zone_name(item["zone"]) == zone_name(zone) and " ".join(item["center"].casefold().split()) == name.casefold() for item in roster):
+                    st.warning("That center is already on the expected list.")
+                else:
+                    st.session_state["historical_expected_centers"] = [*roster, {"zone": zone, "center": name}]
+                    st.rerun()
+        if roster:
+            st.dataframe([{"Zone": item["zone"], "Expected center": item["center"]} for item in roster], hide_index=True, width="stretch")
+            remove = st.selectbox("Center to remove from this expected list", options=list(range(len(roster))), format_func=lambda value: f"{roster[value]['center']} · {roster[value]['zone']}", key="historical_roster_remove")
+            if st.button("Remove selected center", key="historical_roster_remove_button"):
+                st.session_state["historical_expected_centers"] = [item for index, item in enumerate(roster) if index != remove]
+                st.rerun()
+
+
+def display_historical_trend(trends: dict) -> None:
+    chart_rows = trends.get("chart_rows") or []
+    labels = [str(item.get("period") or "") for item in chart_rows]
+    points, segment = [], 0
+    for index, item in enumerate(chart_rows):
+        attendance = item.get("attendance")
+        if isinstance(attendance, (int, float)) and not isinstance(attendance, bool):
+            points.append({"Quarter": labels[index], "Attendance": attendance, "Order": index, "Segment": segment, "Series": "Completed total", "Status": "Complete submitted counts"})
+        else:
+            segment += 1
+    known_points = [
+        {"Quarter": str(item["period"]), "Attendance": item["attendance"], "Series": "Known subtotal", "Status": str(item["status"])}
+        for item in trends.get("known_chart_rows", [])
+        if isinstance(item.get("attendance"), (int, float)) and not isinstance(item.get("attendance"), bool)
+    ]
+    st.caption("Blue connected points are completed totals. Hollow amber points are known subtotals with pending counts or a partial quarter. Gaps are not zero.")
+    if points or known_points:
+        series = [name for name, values in (("Completed total", points), ("Known subtotal", known_points)) if values]
+        colors = ["#255f8d" if name == "Completed total" else "#aa7417" for name in series]
+        spec = {
+            "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+            "description": "Submitted attendance by quarter. Connected blue points show completed totals; separate hollow amber points show trusted known subtotals. Missing totals are gaps. Values, status and reporting coverage follow in the table.",
+            "encoding": {
+                "x": {
+                    "field": "Quarter",
+                    "type": "ordinal",
+                    "sort": labels,
+                    "scale": {"domain": labels},
+                    "axis": {"labelAngle": 0, "title": "Quarter"},
+                },
+                "y": {
+                    "field": "Attendance",
+                    "type": "quantitative",
+                    "scale": {"zero": True},
+                    "axis": {"title": "Attendance instances", "tickMinStep": 1},
+                },
+                "color": {
+                    "field": "Series",
+                    "type": "nominal",
+                    "scale": {"domain": series, "range": colors},
+                    "legend": {"title": None, "orient": "top"},
+                },
+                "tooltip": [
+                    {"field": "Quarter", "type": "ordinal"},
+                    {"field": "Attendance", "type": "quantitative"},
+                    {"field": "Status", "type": "nominal"},
+                ],
+            },
+            "layer": [
+                {
+                    "data": {"values": points},
+                    "mark": {"type": "line", "point": {"filled": True, "size": 65}, "aria": True},
+                    "encoding": {
+                        "order": {"field": "Order", "type": "quantitative"},
+                        "detail": {"field": "Segment", "type": "nominal"},
+                    },
+                },
+                {
+                    "data": {"values": known_points},
+                    "mark": {"type": "point", "filled": False, "size": 110, "strokeWidth": 2, "aria": True},
+                },
+            ],
+            "height": 250,
+        }
+        st.vega_lite_chart(spec=spec, width="stretch")
+    else:
+        st.info("No validated totals or trusted known subtotals are available to plot in this source.")
+    if trends.get("rows"):
+        st.dataframe(trends["rows"], hide_index=True, width="stretch")
+
+
+def display_historical_analytics(app: ReportApplication, audit: dict | None, year: int, quarter: int) -> None:
+    st.header("Explore reporting history")
+    st.caption(f"Explore the last eight quarters through {period_label(year, quarter)}. These website views are separate from the selected-quarter PowerPoint.")
+    if not audit:
+        st.caption("Generate the selected quarterly report first to explore its source history.")
+        return
+    signature = source_signature(st.session_state.get("workspace_status", {}))
+    if st.session_state.get("historical_data") and (st.session_state.get("historical_signature") != signature or st.session_state.get("historical_period") != (year, quarter) or st.session_state.get("historical_day") != today().isoformat()):
+        clear_historical_views()
+    if st.button("Reload historical views" if st.session_state.get("historical_data") else "Load historical views", key="historical_load"):
+        try:
+            with st.spinner("Reading the previous quarters from the selected data…"):
+                load_historical_views(app, year, quarter)
+        except Exception as error:
+            st.session_state["historical_error"] = friendly_error(error)
+    if st.session_state.get("historical_error"):
+        st.error("Historical views could not be loaded. " + st.session_state["historical_error"])
+    payload = st.session_state.get("historical_data")
+    if not payload:
+        st.caption("Uses the selected spreadsheet without refreshing it or creating another PowerPoint.")
+        return
+    expected = expected_center_roster(payload, year, quarter)
+    from history_analysis import analyze_history
+    try:
+        summary = analyze_history(payload, year, quarter, expected_centers=expected or None, as_of=today())
+    except Exception as error:
+        st.error("The historical summaries could not be prepared. " + friendly_error(error))
+        return
+    st.session_state["historical_summary"] = summary
+    st.caption("Figures reflect submissions in the selected spreadsheet. Reporting coverage can vary between quarters.")
+    coverage_notes = list(dict.fromkeys(str(note) for note in [*summary.get("notes", []), *summary.get("trends", {}).get("notes", [])]))
+    if coverage_notes:
+        with st.expander("History coverage notes"):
+            for note in coverage_notes:
+                st.caption(note)
+    trends_tab, comparison_tab, changes_tab, submissions_tab = st.tabs(["Trends", "Center comparisons", "Participation changes", "Submission follow-up"])
+    with trends_tab:
+        display_historical_trend(summary.get("trends", {}))
+    with comparison_tab:
+        comparisons = summary.get("center_comparisons", {})
+        st.caption("Changes are calculated only for centers with valid submissions in both adjacent, completed quarters. Other center rows remain available for review.")
+        if comparisons.get("reason"):
+            st.caption(str(comparisons["reason"]))
+        rows = comparisons.get("rows") or []
+        zones = sorted({str(row.get("Zone")) for row in rows if row.get("Zone")})
+        zone = st.selectbox("Compare centers in", ["All zones", *zones], key="historical_zone_filter")
+        filtered = [row for row in rows if zone == "All zones" or row.get("Zone") == zone]
+        if filtered:
+            st.dataframe([{key: value for key, value in row.items() if key != "Eligible"} for row in filtered], hide_index=True, width="stretch")
+        else:
+            st.info("No center records are available for this comparison in the selected source.")
+    with changes_tab:
+        declines = summary.get("declines", {})
+        st.subheader("Lower submitted attendance")
+        st.caption("Lower reported attendance is a follow-up signal. Missing and unresolved submissions are not counted as zero.")
+        eligible_pairs = summary.get("center_comparisons", {}).get("eligible_pairs", 0)
+        st.metric("Comparable centers", eligible_pairs)
+        if declines.get("rows"):
+            st.dataframe(declines["rows"], hide_index=True, width="stretch")
+        elif not eligible_pairs:
+            st.info("No centers have comparable counts in both quarters.")
+        else:
+            st.info("No lower attendance was identified among these comparable centers.")
+        for note in declines.get("notes", []):
+            st.caption(str(note))
+    with submissions_tab:
+        expected_center_controls(payload, year, quarter)
+        followup = summary.get("submission_followup", {})
+        st.subheader(str(followup.get("label") or "Submission follow-up"))
+        if followup.get("basis") == "expected_roster":
+            st.caption("The expected list entered above applies only to the selected quarter. Missing means no submission for that center was found in this source.")
+        else:
+            st.caption("No expected list was supplied. Centers previously seen in this source can suggest follow-up, but their absence is not proof that a required submission is missing.")
+        if followup.get("uncertain"):
+            st.warning("Some submission records could not be classified reliably. Review the coverage notes before treating absences as missing.")
+        if followup.get("rows"):
+            st.dataframe(followup["rows"], hide_index=True, width="stretch")
+        else:
+            st.info("No submission follow-up rows are available for the selected source and expected list.")
+        for note in followup.get("notes", []):
+            st.caption(str(note))
+
+
 def display_history(app: ReportApplication) -> None:
     with st.expander("Work in this session" if _CLOUD_MODE else "Recent work and saved reports"):
         try:
@@ -770,6 +1011,8 @@ def main() -> None:
         st.info("Choose a quarter in the sidebar and select Generate quarterly report. The app reads the linked activity sheet and shows program totals, zone totals and entries that need review here.")
     st.divider()
     display_downloads(app, audit, year, quarter)
+    st.divider()
+    display_historical_analytics(app, audit, year, quarter)
     st.divider()
     display_history(app)
     st.caption("Figures represent submitted attendance instances, not unique people or a complete count of all organizational activity.")

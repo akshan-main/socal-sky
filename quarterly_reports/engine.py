@@ -275,6 +275,16 @@ def inspect_file(path):
         return {"status": "blocked", "blockers": [{"code": "source_error", "message": str(exc)}], "sheets": []}
 
 
+def load_file(path, mapping=None):
+    """Read an immutable source snapshot for reuse across quarter calculations.
+
+    The returned metadata and tables belong to the caller. Pass the pair as
+    ``loaded`` to aggregate_file; neither object is changed by aggregation.
+    The caller remains responsible for detecting a changed source on disk.
+    """
+    return _load(path, mapping)
+
+
 def quarter_bounds(year, quarter):
     """Return inclusive start and exclusive end of a calendar quarter."""
     if isinstance(year, bool) or not isinstance(year, int) or not 1 <= year <= 9998:
@@ -379,7 +389,7 @@ def _validated_count_overrides(mapping, source, table, participant_index, header
     return validated
 
 
-def aggregate_file(path, mapping, year, quarter):
+def aggregate_file(path, mapping, year, quarter, *, loaded=None):
     """Validate explicitly mapped event records and aggregate one calendar quarter.
 
     ``mapping`` keys: ``columns`` (date/zone/center/activity/participants and
@@ -387,7 +397,8 @@ def aggregate_file(path, mapping, year, quarter):
     ``zone_map``, and ``activity_map``. Without a sessions column, explicitly set
     ``row_grain`` to ``event``. ``count_overrides`` may contain explicit numeric
     corrections bound to a source SHA256, sheet, row, exact original value, and
-    explanation. Any relevant invalid row blocks final totals.
+    explanation. Any relevant invalid row blocks final totals. ``loaded`` may
+    be a snapshot returned by load_file to avoid reparsing the same source.
     """
     result = {"status": "blocked", "blockers": [], "warnings": [], "source": {}, "period": {"year": year, "quarter": quarter}, "counts": {"read": 0, "included": 0, "excluded": 0, "rejected": 0}, "center_rows": [], "zone_totals": [], "totals": None, "included_rows": [], "excluded_rows": [], "rejected_rows": [], "ignored_rows": [], "ignored_row_count": 0, "duplicates": [], "applied_count_overrides": [], "conservation": {"passed": False}}
     try:
@@ -405,7 +416,8 @@ def aggregate_file(path, mapping, year, quarter):
             raise SourceError("Map a sessions column or explicitly set row_grain to event (one session per source row).")
         zones = _alias_map(mapping.get("zone_map"), ZONES, "zone_map")
         activities = _alias_map(mapping.get("activity_map"), ACTIVITIES, "activity_map")
-        source, tables = _load(path, mapping)
+        source, tables = _load(path, mapping) if loaded is None else loaded
+        source = dict(source)
         result["source"] = source
         sheet_name = mapping.get("sheet_name")
         if sheet_name is None:
